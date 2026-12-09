@@ -51,6 +51,13 @@ pub trait FontMetricsProvider: Debug + Sync {
     ) -> FontMetrics;
     /// Gets the base size given a generic font family.
     fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length;
+    /// The used value of `line-height: normal` for the given font: what the `lh` and `rlh` units resolve against where
+    /// the line height is `normal` (CSS Values 4 §6.1.1: "the computed value of the line-height property … converting
+    /// normal to an absolute length by using only the metrics of the first available font"). None, for a client that
+    /// has no metrics, is 0.
+    fn normal_line_height(&self, _font: &Font) -> Option<Length> {
+        None
+    }
 }
 
 #[derive(Debug, MallocSizeOf)]
@@ -136,8 +143,11 @@ impl Device {
         _element: Option<()>,
     ) -> NonNegativeLength {
         (match font.line_height {
-            // TODO: compute `normal` from the font metrics
-            LineHeight::Normal => CSSPixelLength::new(0.),
+            LineHeight::Normal => self
+                .extra
+                .font_metrics_provider
+                .normal_line_height(font)
+                .unwrap_or_else(|| CSSPixelLength::new(0.)),
             LineHeight::Number(number) => font.font_size.computed_size() * number.0,
             LineHeight::Length(length) => length.0,
         })

@@ -425,6 +425,40 @@ static EMPTY_UA_CASCADE_DATA: LazyLock<Arc<UserAgentCascadeData>> = LazyLock::ne
     arc
 });
 
+/// The author cascade datas a document built before, by the author sheets
+/// they were built of: an embedder whose documents share the parses of their
+/// sheets (one per sheet text, across its pages) sees the same author sheets
+/// again, whose cascade data is then taken rather than built again.
+///
+/// An entry is keyed by the identity of the sheets and of the media lists that
+/// held on the device they were built for — so a device on which other media
+/// queries hold has other keys — and by the quirks mode, not by their rules: so
+/// it is only looked up and kept while the embedder says the author sheets are
+/// ones nothing writes to in place (`Stylist::set_author_cascade_data_cache`).
+#[derive(Default)]
+struct AuthorCascadeDataCache {
+    enabled: bool,
+    /// The most recently used last.
+    entries: Vec<((QuirksMode, CascadeDataCacheKey), Arc<CascadeData>)>,
+}
+
+/// How many author cascade datas a document keeps.
+const AUTHOR_CASCADE_DATA_CACHE_SIZE: usize = 16;
+
+impl AuthorCascadeDataCache {
+    fn take(&mut self, key: &(QuirksMode, CascadeDataCacheKey)) -> Option<Arc<CascadeData>> {
+        let index = self.entries.iter().position(|(k, _)| k == key)?;
+        Some(self.entries.remove(index).1)
+    }
+
+    fn keep(&mut self, key: (QuirksMode, CascadeDataCacheKey), data: Arc<CascadeData>) {
+        if self.entries.len() >= AUTHOR_CASCADE_DATA_CACHE_SIZE {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, data));
+    }
+}
+
 /// All the computed information for all the stylesheets that apply to the
 /// document.
 #[derive(MallocSizeOf)]
@@ -432,7 +466,10 @@ pub struct DocumentCascadeData {
     #[ignore_malloc_size_of = "Arc, owned by UserAgentCascadeDataCache or empty"]
     user_agent: Arc<UserAgentCascadeData>,
     user: CascadeData,
-    author: CascadeData,
+    #[ignore_malloc_size_of = "Arc, shared with the author cascade data cache"]
+    author: Arc<CascadeData>,
+    #[ignore_malloc_size_of = "Arcs, measured where they are used"]
+    author_cache: AuthorCascadeDataCache,
     per_origin: PerOrigin<()>,
 }
 
@@ -442,6 +479,7 @@ impl Default for DocumentCascadeData {
             user_agent: EMPTY_UA_CASCADE_DATA.clone(),
             user: Default::default(),
             author: Default::default(),
+            author_cache: Default::default(),
             per_origin: Default::default(),
         }
     }
@@ -544,14 +582,61 @@ impl DocumentCascadeData {
         )?;
 
         // And now the author sheets.
-        self.author.rebuild(
+        let collection = flusher.flush_origin(Origin::Author);
+        // A data the cache shares is not written to: one built from scratch
+        // needs nothing of it but the `@position-try` rules it held, which the
+        // rebuild tells changed ones by; and one built on top of it is a copy.
+        if collection.dirty()
+            && collection.data_validity() == DataValidity::FullyInvalid
+            && Arc::get_mut(&mut self.author).is_none()
+        {
+            let mut data = CascadeData::default();
+            data.extra_data.position_try_rules = self.author.extra_data.position_try_rules.clone();
+            self.author = Arc::new(data);
+        }
+        if !self.author_cache.enabled || !collection.dirty() {
+            return Arc::make_mut(&mut self.author).rebuild(
+                device,
+                quirks_mode,
+                collection,
+                guards.author,
+                difference,
+            );
+        }
+        let mut key = CascadeDataCacheKey::default();
+        let mut custom_media_map = CustomMediaMap::default();
+        for sheet in collection.sheets() {
+            CascadeData::collect_applicable_media_query_results_into(
+                device,
+                sheet,
+                guards.author,
+                &mut key.media_query_results,
+                &mut key.contents,
+                &mut custom_media_map,
+            )
+        }
+        let key = (quirks_mode, key);
+        if let Some(data) = self.author_cache.take(&key) {
+            if !Arc::ptr_eq(&data, &self.author) {
+                difference.update(
+                    &self.author.extra_data.position_try_rules,
+                    &data.extra_data.position_try_rules,
+                );
+                // Commit the sheets, as a rebuild would have.
+                collection.each(|_, _, _| true);
+                self.author = data.clone();
+                self.author_cache.keep(key, data);
+                return Ok(());
+            }
+        }
+        Arc::make_mut(&mut self.author).rebuild(
             device,
             quirks_mode,
-            flusher.flush_origin(Origin::Author),
+            collection,
             guards.author,
             difference,
         )?;
-
+        self.author_cache.keep(key, self.author.clone());
         Ok(())
     }
 
@@ -1704,6 +1789,14 @@ impl Stylist {
         }
         self.quirks_mode = quirks_mode;
         self.force_stylesheet_origins_dirty(OriginSet::all());
+    }
+
+    /// Sets whether the author cascade data is taken from, and kept in, the
+    /// cache of the ones built before (`AuthorCascadeDataCache`) at the next
+    /// flushes: only while the author sheets are ones nothing writes to in
+    /// place, since the cache knows a sheet by its identity alone.
+    pub fn set_author_cascade_data_cache(&mut self, enabled: bool) {
+        self.cascade_data.author_cache.enabled = enabled;
     }
 
     /// Returns the applicable CSS declarations for the given element.

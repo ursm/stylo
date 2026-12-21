@@ -161,9 +161,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
     /// This makes the element not be a flex container, with all that it
     /// implies, but it should be safe. It matches blink, see
     /// https://bugzilla.mozilla.org/show_bug.cgi?id=1786147#c10
-    #[cfg(feature = "gecko")]
     fn adjust_for_webkit_line_clamp(&mut self) {
-        use crate::properties::longhands::_moz_box_orient::computed_value::T as BoxOrient;
         use crate::values::specified::box_::{DisplayInside, DisplayOutside};
         let box_style = self.style.get_box();
         if box_style.clone__webkit_line_clamp().is_none() {
@@ -173,7 +171,18 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         if disp.inside() != DisplayInside::WebkitBox {
             return;
         }
-        if self.style.get_xul().clone__moz_box_orient() != BoxOrient::Vertical {
+        #[cfg(feature = "gecko")]
+        let vertical = {
+            use crate::properties::longhands::_moz_box_orient::computed_value::T as BoxOrient;
+            self.style.get_xul().clone__moz_box_orient() == BoxOrient::Vertical
+        };
+        // (csim) A Servo build has the property under its `-webkit-` name, on the box struct.
+        #[cfg(feature = "servo")]
+        let vertical = {
+            use crate::properties::longhands::_webkit_box_orient::computed_value::T as BoxOrient;
+            box_style.clone__webkit_box_orient() == BoxOrient::Vertical
+        };
+        if !vertical {
             return;
         }
         let new_display = if disp.outside() == DisplayOutside::Block {
@@ -1061,7 +1070,6 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         }
         self.adjust_for_top_layer();
         self.blockify_if_necessary(layout_parent_style, element);
-        #[cfg(feature = "gecko")]
         self.adjust_for_webkit_line_clamp();
         self.adjust_for_position();
         self.adjust_for_overflow();

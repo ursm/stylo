@@ -103,6 +103,60 @@ struct = "box"
 spec = "https://drafts.csswg.org/css-overflow-3/#line-clamp"
 affects = "layout"
 
+# (csim) The legacy `-webkit-box` properties, under the `-webkit-` names the Compat Standard gives them (§3.4.4) and
+# Chrome serializes, where a Gecko build has them as its `-moz-box-*` with `-webkit-` aliases. Each is a property of its
+# own, not a mapping onto the flexbox one the standard pairs it with: that mapping "is known to not be web compatible",
+# and CSS Overflow 4 reads `-webkit-box-orient`'s own computed value. Their values are Gecko's.
+[-webkit-box-align]
+struct = "box"
+engine = "servo"
+spec = "https://compat.spec.whatwg.org/#css-prop-mappings"
+animation_type = "discrete"
+affects = "layout"
+keyword = { values = ["stretch", "start", "center", "baseline", "end"] }
+
+[-webkit-box-direction]
+struct = "box"
+engine = "servo"
+spec = "Nonstandard (https://developer.mozilla.org/en-US/docs/Web/CSS/box-direction)"
+animation_type = "discrete"
+affects = "layout"
+keyword = { values = ["normal", "reverse"] }
+
+[-webkit-box-flex]
+type = "NonNegativeNumber"
+initial = "From::from(0.)"
+struct = "box"
+engine = "servo"
+spec = "https://compat.spec.whatwg.org/#css-prop-mappings"
+affects = "layout"
+
+[-webkit-box-ordinal-group]
+type = "Integer"
+initial = "1"
+struct = "box"
+engine = "servo"
+parse_method = "parse_non_negative"
+animation_type = "discrete"
+spec = "https://compat.spec.whatwg.org/#css-prop-mappings"
+affects = "layout"
+
+[-webkit-box-orient]
+struct = "box"
+engine = "servo"
+spec = "https://compat.spec.whatwg.org/#css-prop-mappings"
+animation_type = "discrete"
+affects = "layout"
+keyword = { values = ["horizontal", "vertical"], gecko_aliases = ["inline-axis=horizontal", "block-axis=vertical"] }
+
+[-webkit-box-pack]
+struct = "box"
+engine = "servo"
+spec = "https://compat.spec.whatwg.org/#css-prop-mappings"
+animation_type = "discrete"
+affects = "layout"
+keyword = { values = ["start", "center", "end", "justify"] }
+
 [-x-lang]
 type = "XLang"
 initial = "computed::XLang::get_initial_value()"

@@ -78,6 +78,22 @@ pub trait Element: Sized + Clone + Debug {
     /// Skips non-element nodes
     fn first_element_child(&self) -> Option<Self>;
 
+    /// The first element child of this element's shadow root, if it is a shadow host: its first element child
+    /// where it is considered within its own shadow tree, whose contents are its children there
+    /// (https://drafts.csswg.org/css-shadow-1/#host-element-in-tree) — what `:host:has()` looks through.
+    ///
+    /// Skips non-element nodes
+    fn first_shadow_tree_element_child(&self) -> Option<Self> {
+        None
+    }
+
+    /// An opaque key for this element's shadow root, if it is a shadow host, distinct from every
+    /// element's: what a match of a `:has()` anchored at it as a featureless host, which is of its
+    /// shadow tree, is cached under. None caches none.
+    fn shadow_root_opaque(&self) -> Option<OpaqueElement> {
+        None
+    }
+
     fn is_html_element_in_html_document(&self) -> bool;
 
     fn has_local_name(&self, local_name: &<Self::Impl as SelectorImpl>::BorrowedLocalName) -> bool;

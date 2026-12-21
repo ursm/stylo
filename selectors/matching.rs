@@ -16,7 +16,7 @@ use crate::parser::{
     NonTSPseudoClass, RelativeSelector, Selector, SelectorImpl, SelectorIter, SelectorList,
 };
 use crate::relative_selector::cache::RelativeSelectorCachedMatch;
-use crate::tree::Element;
+use crate::tree::{Element, OpaqueElement};
 use bitflags::bitflags;
 use debug_unreachable::debug_unreachable;
 use log::debug;
@@ -511,6 +511,28 @@ fn matches_relative_selector<E: Element>(
     context: &mut MatchingContext<E::Impl>,
     rightmost: SubjectOrPseudoElement,
 ) -> bool {
+    // A featureless shadow host is considered within its own shadow tree, where the contents of
+    // the shadow tree are its children and it has no siblings
+    // (https://drafts.csswg.org/css-shadow-1/#host-element-in-tree). The elements searched are
+    // not featureless.
+    if context.featureless() {
+        return relative_selector.match_hint.is_descendant_direction() &&
+            context.with_featureless(false, |context| {
+                matches_relative_selector_in(relative_selector, element, true, context, rightmost)
+            });
+    }
+    matches_relative_selector_in(relative_selector, element, false, context, rightmost)
+}
+
+/// Matches a relative selector anchored at `element`, whose children are its shadow tree's
+/// contents where `in_shadow_tree`.
+fn matches_relative_selector_in<E: Element>(
+    relative_selector: &RelativeSelector<E::Impl>,
+    element: &E,
+    in_shadow_tree: bool,
+    context: &mut MatchingContext<E::Impl>,
+    rightmost: SubjectOrPseudoElement,
+) -> bool {
     // Overall, we want to mark the path that we've traversed so that when an element
     // is invalidated, we early-reject unnecessary relative selector invalidations.
     if relative_selector.match_hint.is_descendant_direction() {
@@ -519,7 +541,11 @@ fn matches_relative_selector<E: Element>(
                 ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR,
             );
         }
-        let mut next_element = element.first_element_child();
+        let mut next_element = if in_shadow_tree {
+            element.first_shadow_tree_element_child()
+        } else {
+            element.first_element_child()
+        };
         while let Some(el) = next_element {
             if context.needs_selector_flags() {
                 el.apply_selector_flags(
@@ -598,25 +624,28 @@ fn matches_relative_selector<E: Element>(
 fn relative_selector_match_early<E: Element>(
     selector: &RelativeSelector<E::Impl>,
     element: &E,
+    key: OpaqueElement,
     context: &mut MatchingContext<E::Impl>,
 ) -> Option<bool> {
     // See if we can return a cached result.
     if let Some(cached) = context
         .selector_caches
         .relative_selector
-        .lookup(element.opaque(), selector)
+        .lookup(key, selector)
     {
         return Some(cached.matched());
     }
-    // See if we can fast-reject.
-    if context
-        .selector_caches
-        .relative_selector_filter_map
-        .fast_reject(element, selector, context.quirks_mode())
+    // See if we can fast-reject: the filter is of the element's light subtree, not of the shadow
+    // tree a featureless host is matched against.
+    if !context.featureless() &&
+        context
+            .selector_caches
+            .relative_selector_filter_map
+            .fast_reject(element, selector, context.quirks_mode())
     {
         // Alright, add as unmatched to cache.
         context.selector_caches.relative_selector.add(
-            element.opaque(),
+            key,
             selector,
             RelativeSelectorCachedMatch::NotMatched,
         );
@@ -677,25 +706,39 @@ fn do_match_relative_selectors<E: Element>(
         }
     }
 
+    // A featureless host is matched against its shadow tree, so its matches are cached under its
+    // shadow root, apart from the element's own (of its light tree) — and not at all where the
+    // element gives no key for it.
+    let key = if context.featureless() {
+        element.shadow_root_opaque()
+    } else {
+        Some(element.opaque())
+    };
     for relative_selector in selectors.iter() {
-        if let Some(result) = relative_selector_match_early(relative_selector, element, context) {
-            if result {
-                return true;
+        if let Some(key) = key {
+            if let Some(result) =
+                relative_selector_match_early(relative_selector, element, key, context)
+            {
+                if result {
+                    return true;
+                }
+                // Early return indicates no match, continue to next selector.
+                continue;
             }
-            // Early return indicates no match, continue to next selector.
-            continue;
         }
 
         let matched = matches_relative_selector(relative_selector, element, context, rightmost);
-        context.selector_caches.relative_selector.add(
-            element.opaque(),
-            relative_selector,
-            if matched {
-                RelativeSelectorCachedMatch::Matched
-            } else {
-                RelativeSelectorCachedMatch::NotMatched
-            },
-        );
+        if let Some(key) = key {
+            context.selector_caches.relative_selector.add(
+                key,
+                relative_selector,
+                if matched {
+                    RelativeSelectorCachedMatch::Matched
+                } else {
+                    RelativeSelectorCachedMatch::NotMatched
+                },
+            );
+        }
         if matched {
             return true;
         }
@@ -1139,11 +1182,23 @@ pub(crate) fn compound_matches_featureless_host<Impl: SelectorImpl>(
     scope_matches_featureless_host: bool,
 ) -> MatchesFeaturelessHost {
     let mut matches = MatchesFeaturelessHost::Only;
+    // :has() may match a featureless element if and only if the compound selector it's part of
+    // contains at least one other simple selector that's allowed to match it
+    // (https://drafts.csswg.org/selectors-4/#featureless).
+    let mut has_relative = false;
+    let mut other_allowed = false;
     for component in iter {
         match component {
+            Component::Has(..) => {
+                has_relative = true;
+                continue;
+            },
             Component::Scope | Component::ImplicitScope if scope_matches_featureless_host => {},
             // :host only matches featureless elements.
             Component::Host(..) => {},
+            // The anchor of a :has() the featureless host is the anchor of, reached from its
+            // shadow tree.
+            Component::RelativeSelectorAnchor => {},
             // Pseudo-elements are allowed to match as well.
             Component::PseudoElement(..) => {},
             // We allow logical pseudo-classes, but we'll fail matching of the inner selectors if
@@ -1188,6 +1243,10 @@ pub(crate) fn compound_matches_featureless_host<Impl: SelectorImpl>(
             // Other components don't match the host scope.
             _ => return MatchesFeaturelessHost::Never,
         }
+        other_allowed = true;
+    }
+    if has_relative && !other_allowed {
+        return MatchesFeaturelessHost::Never;
     }
     matches
 }

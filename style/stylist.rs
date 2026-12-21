@@ -2019,24 +2019,28 @@ impl Stylist {
         let mut relevant_attributes = &mut result.relevant_attributes;
         let selectors_matched = &mut result.selectors_matched;
 
+        // The element is featureless to its own shadow tree's rules, as it is when they are
+        // collected (a `:host:has()` is matched against that tree).
         let matches_document_rules =
             element.each_applicable_non_document_style_rule_data(|data, host| {
                 matching_context.with_shadow_host(Some(host), |matching_context| {
-                    data.selectors_for_cache_revalidation.lookup(
-                        element,
-                        self.quirks_mode,
-                        Some(&mut relevant_attributes),
-                        |selector_and_hashes| {
-                            selectors_matched.push(matches_selector(
-                                &selector_and_hashes.selector,
-                                selector_and_hashes.selector_offset,
-                                Some(&selector_and_hashes.hashes),
-                                &element,
-                                matching_context,
-                            ));
-                            true
-                        },
-                    );
+                    matching_context.with_featureless(host == element, |matching_context| {
+                        data.selectors_for_cache_revalidation.lookup(
+                            element,
+                            self.quirks_mode,
+                            Some(&mut relevant_attributes),
+                            |selector_and_hashes| {
+                                selectors_matched.push(matches_selector(
+                                    &selector_and_hashes.selector,
+                                    selector_and_hashes.selector_offset,
+                                    Some(&selector_and_hashes.hashes),
+                                    &element,
+                                    matching_context,
+                                ));
+                                true
+                            },
+                        );
+                    })
                 })
             });
 

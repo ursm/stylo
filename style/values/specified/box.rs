@@ -1831,6 +1831,17 @@ pub enum BreakBetween {
     Avoid,
     Left,
     Right,
+    // (csim) The rest of CSS Fragmentation 3's, a column's among them, which Gecko has none of.
+    #[cfg(feature = "servo")]
+    AvoidPage,
+    #[cfg(feature = "servo")]
+    AvoidColumn,
+    #[cfg(feature = "servo")]
+    Column,
+    #[cfg(feature = "servo")]
+    Recto,
+    #[cfg(feature = "servo")]
+    Verso,
 }
 
 impl BreakBetween {
@@ -1849,9 +1860,8 @@ impl BreakBetween {
             BreakBetween::Auto | BreakBetween::Avoid | BreakBetween::Left | BreakBetween::Right => {
                 Ok(break_value)
             },
-            BreakBetween::Page => {
-                Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError))
-            },
+            // (…a value the legacy properties do not have)
+            _ => Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError)),
         }
     }
 
@@ -1868,7 +1878,7 @@ impl BreakBetween {
                 self.to_css(dest)
             },
             BreakBetween::Page => dest.write_str("always"),
-            BreakBetween::Always => Ok(()),
+            _ => Ok(()),
         }
     }
 }

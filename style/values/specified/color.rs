@@ -1058,6 +1058,10 @@ bitflags! {
         const DARK = 1 << 1;
         /// Whether the author specified `only`.
         const ONLY = 1 << 2;
+        /// Whether it is `normal`: the page's supported color schemes, in a Servo build, where
+        /// a list of none the engine supports is the default one.
+        #[cfg(feature = "servo")]
+        const NORMAL = 1 << 3;
     }
 }
 
@@ -1089,7 +1093,10 @@ impl ColorScheme {
     pub fn normal() -> Self {
         Self {
             idents: Default::default(),
+            #[cfg(feature = "gecko")]
             bits: ColorSchemeFlags::empty(),
+            #[cfg(feature = "servo")]
+            bits: ColorSchemeFlags::NORMAL,
         }
     }
 

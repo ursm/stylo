@@ -76,6 +76,9 @@ pub(super) struct ExtraDeviceData {
     /// Whether the user prefers light mode or dark mode
     #[ignore_malloc_size_of = "Pure stack type"]
     prefers_color_scheme: PrefersColorScheme,
+    /// The page's supported color schemes, `<meta name=color-scheme>`'s
+    #[ignore_malloc_size_of = "Pure stack type"]
+    page_color_schemes: ColorSchemeFlags,
     /// The capabilities of the primary pointer input
     #[ignore_malloc_size_of = "Pure stack type"]
     primary_pointer_capabilities: PointerCapabilities,
@@ -126,6 +129,7 @@ impl Device {
                 device_pixel_ratio,
                 quirks_mode,
                 prefers_color_scheme,
+                page_color_schemes: ColorSchemeFlags::empty(),
                 primary_pointer_capabilities,
                 all_pointer_capabilities,
                 font_metrics_provider,
@@ -343,7 +347,22 @@ impl Device {
         self.extra.all_pointer_capabilities
     }
 
-    pub(crate) fn is_dark_color_scheme(&self, color_scheme_flags: ColorSchemeFlags) -> bool {
+    /// Set the page's supported color schemes (HTML "obtain a page's supported color-schemes"),
+    /// empty for a page that names none: what `color-scheme: normal` is.
+    ///
+    /// Note that this does not update any associated `Stylist`, nor restyle anything.
+    pub fn set_page_color_schemes(&mut self, schemes: ColorSchemeFlags) {
+        self.extra.page_color_schemes = schemes;
+    }
+
+    /// Whether an element whose `color-scheme` is `color_scheme_flags` is shown in dark mode
+    /// (<https://drafts.csswg.org/css-color-adjust-1/#color-scheme-prop>).
+    pub fn is_dark_color_scheme(&self, color_scheme_flags: ColorSchemeFlags) -> bool {
+        let color_scheme_flags = if color_scheme_flags.contains(ColorSchemeFlags::NORMAL) {
+            self.extra.page_color_schemes
+        } else {
+            color_scheme_flags
+        };
         // Inspired by
         // https://searchfox.org/firefox-main/rev/0a7f146ccac85b8f413264042dcd764028d419ec/widget/nsXPLookAndFeel.cpp#1296
         let prefers_color_scheme = self.color_scheme();

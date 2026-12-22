@@ -46,6 +46,7 @@ use selectors::matching::ElementSelectorFlags;
 use servo_arc::Arc;
 use smallvec::SmallVec;
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::cmp;
 use std::collections::hash_map::Entry;
 
@@ -698,12 +699,59 @@ struct RevertedSet {
     custom: PrecomputedHashMap<Name, (CascadePriority, RevertKind)>,
 }
 
-#[derive(Default)]
 struct SeenSubstitutionFunctions<'a> {
     /// The boolean means whether the value may have references. If false, we don't need to bother
     /// performing lookups for cycle detection.
     var: PrecomputedHashMap<&'a Name, bool>,
     attr: PrecomputedHashSet<&'a Name>,
+}
+
+type SpareSeenVars = PrecomputedHashMap<&'static Name, bool>;
+
+thread_local! {
+    /// The emptied `var` map of the last cascade on this thread, kept for the next one to fill:
+    /// element after element sees the same names again (a stylesheet's `*` rule declaring dozens
+    /// of custom properties), and growing a fresh map to that size for each of them is most of
+    /// what recording them costs.
+    static SPARE_SEEN_VARS: Cell<Option<SpareSeenVars>> = const { Cell::new(None) };
+}
+
+/// A spare map larger than this is let go rather than kept, so that one element with an unusual
+/// number of custom properties does not hold its allocation for the rest of the thread's life.
+const MAX_SPARE_SEEN_VARS_CAPACITY: usize = 1024;
+
+impl<'a> Default for SeenSubstitutionFunctions<'a> {
+    fn default() -> Self {
+        let var = SPARE_SEEN_VARS
+            .try_with(Cell::take)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        // SAFETY: the spare map is empty, and the two types differ only in the lifetime of the
+        // keys it holds none of.
+        let var = unsafe {
+            std::mem::transmute::<SpareSeenVars, PrecomputedHashMap<&'a Name, bool>>(var)
+        };
+        Self {
+            var,
+            attr: Default::default(),
+        }
+    }
+}
+
+impl Drop for SeenSubstitutionFunctions<'_> {
+    fn drop(&mut self) {
+        let mut var = std::mem::take(&mut self.var);
+        if var.capacity() == 0 || var.capacity() > MAX_SPARE_SEEN_VARS_CAPACITY {
+            return;
+        }
+        var.clear();
+        // SAFETY: as in `default`, the map is empty.
+        let var =
+            unsafe { std::mem::transmute::<PrecomputedHashMap<&Name, bool>, SpareSeenVars>(var) };
+        // (Nothing is kept once the thread's locals are being torn down.)
+        let _ = SPARE_SEEN_VARS.try_with(|spare| spare.set(Some(var)));
+    }
 }
 
 #[derive(Default)]

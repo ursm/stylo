@@ -126,6 +126,9 @@ impl<'a> fmt::Display for ContextualParseError<'a> {
                 ParseErrorKind::Basic(BasicParseErrorKind::QualifiedRuleInvalid) => {
                     write!(f, "qualified rule invalid")
                 },
+                ParseErrorKind::Basic(BasicParseErrorKind::TooManyNestedBlocks) => {
+                    write!(f, "nesting block limit reached")
+                },
                 ParseErrorKind::Custom(ref err) => write!(f, "{:?}", err),
             }
         }

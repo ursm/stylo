@@ -11,9 +11,10 @@ use crate::data::{EagerPseudoStyles, ElementStyles};
 use crate::dom::TElement;
 use crate::matching::MatchMethods;
 use crate::properties::longhands::display::computed_value::T as Display;
-use crate::properties::{ComputedValues, FirstLineReparenting};
+use crate::properties::{ComputedValues, FirstLineReparenting, LonghandId, PropertyDeclarationId};
 use crate::rule_tree::{RuleCascadeFlags, RuleTree, StrongRuleNode};
 use crate::selector_parser::{PseudoElement, SelectorImpl};
+use crate::shared_lock::StylesheetGuards;
 use crate::stylist::RuleInclusion;
 use log::Level::Trace;
 use selectors::matching::{
@@ -160,6 +161,24 @@ fn eager_pseudo_is_definitely_not_generated(
     style.get_box().clone_display() == Display::None || style.ineffective_content_property()
 }
 
+/// Whether none of `rules` declares `content`, which leaves a `::before` or `::after` at the
+/// initial `normal`: it is not generated, whatever else the rules declare. That's what most
+/// elements' are given by a stylesheet with a `*, ::before, ::after` rule.
+fn eager_pseudo_has_no_content_declaration(
+    pseudo: &PseudoElement,
+    rules: &StrongRuleNode,
+    guards: &StylesheetGuards,
+) -> bool {
+    pseudo.is_before_or_after()
+        && !rules.self_and_ancestors().any(|node| {
+            node.style_source().is_some_and(|source| {
+                source
+                    .read(node.cascade_level().guard(guards))
+                    .contains(PropertyDeclarationId::Longhand(LonghandId::Content))
+            })
+        })
+}
+
 impl<'a, 'ctx, 'le, E> StyleResolverForElement<'a, 'ctx, 'le, E>
 where
     'ctx: 'a,
@@ -279,11 +298,6 @@ where
                 );
 
                 if let Some(style) = pseudo_style {
-                    if !matches!(self.pseudo_resolution, PseudoElementResolution::Force)
-                        && eager_pseudo_is_definitely_not_generated(&pseudo, &style.0)
-                    {
-                        return;
-                    }
                     pseudo_styles.set(&pseudo, style.0);
                 }
             })
@@ -395,20 +409,16 @@ where
                     if let Some(inputs) = inputs.take() {
                         let pseudo = PseudoElement::from_eager_index(i);
 
-                        let style = self.cascade_style_and_visited(
+                        let style = self.cascade_eager_pseudo_style(
                             inputs,
-                            Some(primary_style.style()),
+                            &primary_style,
                             layout_parent_style_for_pseudo,
-                            Some(&pseudo),
+                            &pseudo,
                         );
 
-                        if !matches!(self.pseudo_resolution, PseudoElementResolution::Force)
-                            && eager_pseudo_is_definitely_not_generated(&pseudo, &style.0)
-                        {
-                            continue;
+                        if let Some(style) = style {
+                            pseudo_styles.set(&pseudo, style.0);
                         }
-
-                        pseudo_styles.set(&pseudo, style.0);
                     }
                 }
             }
@@ -449,17 +459,46 @@ where
                 });
         }
 
-        Some(self.cascade_style_and_visited(
+        self.cascade_eager_pseudo_style(
             CascadeInputs {
                 rules: Some(rule_node),
                 visited_rules,
                 flags,
                 included_cascade_flags: RuleCascadeFlags::empty(),
             },
+            originating_element_style,
+            layout_parent_style,
+            pseudo,
+        )
+    }
+
+    /// Cascades an eager pseudo-element's style, unless it's one that is definitely not generated.
+    fn cascade_eager_pseudo_style(
+        &mut self,
+        inputs: CascadeInputs,
+        originating_element_style: &PrimaryStyle,
+        layout_parent_style: Option<&ComputedValues>,
+        pseudo: &PseudoElement,
+    ) -> Option<ResolvedStyle> {
+        let may_skip = !matches!(self.pseudo_resolution, PseudoElementResolution::Force);
+        if may_skip
+            && inputs.rules.as_ref().is_some_and(|rules| {
+                eager_pseudo_has_no_content_declaration(pseudo, rules, &self.context.shared.guards)
+            })
+        {
+            return None;
+        }
+
+        let style = self.cascade_style_and_visited(
+            inputs,
             Some(originating_element_style.style()),
             layout_parent_style,
             Some(pseudo),
-        ))
+        );
+        if may_skip && eager_pseudo_is_definitely_not_generated(pseudo, &style.0) {
+            return None;
+        }
+        Some(style)
     }
 
     fn match_primary(&mut self, visited_handling: VisitedHandlingMode) -> MatchingResults {

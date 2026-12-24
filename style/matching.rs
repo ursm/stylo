@@ -12,7 +12,7 @@ use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::CascadeInputs;
 use crate::context::{ElementCascadeInputs, QuirksMode};
 use crate::context::{SharedStyleContext, StyleContext};
-use crate::data::{ElementData, ElementStyles};
+use crate::data::{EagerPseudoStyles, ElementData, ElementStyles};
 use crate::dom::TElement;
 #[cfg(feature = "servo")]
 use crate::dom::TNode;
@@ -631,8 +631,20 @@ trait PrivateMatchMethods: TElement {
         use crate::animation::AnimationSetKey;
 
         let key = AnimationSetKey::new_for_pseudo(self.as_node().opaque(), pseudo_element.clone());
-        let style = match new_resolved_styles.pseudos.get(&pseudo_element) {
-            Some(style) => Arc::clone(style),
+        // (…a `::before` or `::after` of no `content` generates no box, though its style is kept where
+        // it is inherited values that say so. One of animated values, which end no animation, does)
+        let guard = context.shared.guards.author;
+        let generated = |styles: &EagerPseudoStyles| {
+            styles
+                .get(&pseudo_element)
+                .filter(|style| {
+                    pseudo_element.should_exist(style) ||
+                        style.rules().animates_box_generation(guard)
+                })
+                .cloned()
+        };
+        let style = match generated(&new_resolved_styles.pseudos) {
+            Some(style) => style,
             None => {
                 context
                     .shared
@@ -661,11 +673,8 @@ trait PrivateMatchMethods: TElement {
         if !context.shared.traversal_flags.for_animation_only() {
             // (…none of an element that was `display: none`, whose pseudo-elements were not rendered
             // whatever style they had)
-            let old_style = old_styles
-                .pseudos
-                .get(&pseudo_element)
-                .filter(|_| !old_styles.is_display_none())
-                .cloned();
+            let old_style =
+                generated(&old_styles.pseudos).filter(|_| !old_styles.is_display_none());
             self.process_animations_for_style(
                 context,
                 &old_style,

@@ -7,8 +7,10 @@
 //! The rule tree.
 
 use crate::applicable_declarations::{ApplicableDeclarationList, CascadePriority};
-use crate::properties::{LonghandIdSet, PropertyDeclarationBlock};
-use crate::shared_lock::{Locked, StylesheetGuards};
+use crate::properties::{
+    LonghandId, LonghandIdSet, PropertyDeclarationBlock, PropertyDeclarationId,
+};
+use crate::shared_lock::{Locked, SharedRwLockReadGuard, StylesheetGuards};
 use crate::stylesheets::layer_rule::LayerOrder;
 use servo_arc::ArcBorrow;
 use smallvec::SmallVec;
@@ -363,6 +365,23 @@ impl StrongRuleNode {
                 node.cascade_level() >= CascadeLevel::new(CascadeOrigin::SMILOverride)
             })
             .any(|node| node.cascade_level().is_animation())
+    }
+
+    /// Returns true if an animation or transition level rule declares a `content` or a `display`,
+    /// which say whether a pseudo-element generates a box.
+    #[cfg(feature = "servo")]
+    pub fn animates_box_generation(&self, guard: &SharedRwLockReadGuard) -> bool {
+        self.self_and_ancestors()
+            .take_while(|node| {
+                node.cascade_level() >= CascadeLevel::new(CascadeOrigin::SMILOverride)
+            })
+            .filter(|node| node.cascade_level().is_animation())
+            .filter_map(|node| node.style_source())
+            .any(|source| {
+                let block = source.read(guard);
+                block.contains(PropertyDeclarationId::Longhand(LonghandId::Content)) ||
+                    block.contains(PropertyDeclarationId::Longhand(LonghandId::Display))
+            })
     }
 
     /// Get a set of properties whose CascadeLevel are higher than Animations

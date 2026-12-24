@@ -171,8 +171,14 @@ impl ComputedValueFlags {
     /// Flags that are an input to the cascade.
     #[inline]
     fn cascade_input_flags() -> Self {
+        Self::container_query_flags() | Self::CONSIDERED_NONTRIVIAL_SCOPED_STYLE
+    }
+
+    /// Flags corresponding to what container queries depend on, set in matching the rules they
+    /// hold.
+    #[inline]
+    pub fn container_query_flags() -> Self {
         Self::USES_VIEWPORT_UNITS_ON_CONTAINER_QUERIES
-            | Self::CONSIDERED_NONTRIVIAL_SCOPED_STYLE
             | Self::DEPENDS_ON_CONTAINER_STYLE_QUERY
             | Self::USES_FONT_RELATIVE_UNITS_ON_CONTAINER_QUERIES
     }

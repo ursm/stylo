@@ -281,32 +281,57 @@ where
     ) -> ResolvedElementStyles {
         let primary_style = self.resolve_primary_style(parent_style, layout_parent_style);
 
-        let mut pseudo_styles = EagerPseudoStyles::default();
-
-        if !self
-            .element
-            .implemented_pseudo_element()
-            .is_some_and(|p| !p.is_element_backed())
-        {
-            let layout_parent_style_for_pseudo =
-                layout_parent_style_for_pseudo(&primary_style, layout_parent_style);
-            SelectorImpl::each_eagerly_cascaded_pseudo_element(|pseudo| {
-                let pseudo_style = self.resolve_pseudo_style(
-                    &pseudo,
-                    &primary_style,
-                    layout_parent_style_for_pseudo,
-                );
-
-                if let Some(style) = pseudo_style {
-                    pseudo_styles.set(&pseudo, style.0);
-                }
-            })
-        }
+        let pseudo_styles = self.resolve_pseudo_styles(&primary_style, layout_parent_style);
 
         ResolvedElementStyles {
             primary: primary_style,
             pseudos: pseudo_styles,
         }
+    }
+
+    /// Resolve the style of all the eager pseudo-elements of a given element.
+    fn resolve_pseudo_styles(
+        &mut self,
+        primary_style: &PrimaryStyle,
+        layout_parent_style: Option<&ComputedValues>,
+    ) -> EagerPseudoStyles {
+        let mut pseudo_styles = EagerPseudoStyles::default();
+        if self
+            .element
+            .implemented_pseudo_element()
+            .is_some_and(|p| !p.is_element_backed())
+        {
+            return pseudo_styles;
+        }
+
+        let layout_parent_style_for_pseudo =
+            layout_parent_style_for_pseudo(primary_style, layout_parent_style);
+        let mut container_query_flags = ComputedValueFlags::empty();
+        SelectorImpl::each_eagerly_cascaded_pseudo_element(|pseudo| {
+            let pseudo_style = self.resolve_pseudo_style(
+                &pseudo,
+                primary_style,
+                layout_parent_style_for_pseudo,
+                &mut container_query_flags,
+            );
+
+            if let Some(style) = pseudo_style {
+                pseudo_styles.set(&pseudo, style.0);
+            }
+        });
+        pseudo_styles.add_container_query_flags(container_query_flags);
+        pseudo_styles
+    }
+
+    /// Resolve the style of all the eager pseudo-elements of a given element, with the element's
+    /// default layout parent.
+    pub fn resolve_pseudo_styles_with_default_parents(
+        &mut self,
+        primary_style: &PrimaryStyle,
+    ) -> EagerPseudoStyles {
+        with_default_parent_styles(self.element, |_, layout_parent_style| {
+            self.resolve_pseudo_styles(primary_style, layout_parent_style)
+        })
     }
 
     /// Resolve an element's styles with the default inheritance parent/layout
@@ -397,6 +422,7 @@ where
                 self.cascade_primary_style(inputs.primary, parent_style, layout_parent_style);
 
             let mut pseudo_styles = EagerPseudoStyles::default();
+            pseudo_styles.add_container_query_flags(inputs.pseudos.container_query_flags);
             if let Some(mut pseudo_array) = inputs.pseudos.into_array() {
                 let layout_parent_style_for_pseudo = if primary_style.style().is_display_contents()
                 {
@@ -435,28 +461,26 @@ where
         pseudo: &PseudoElement,
         originating_element_style: &PrimaryStyle,
         layout_parent_style: Option<&ComputedValues>,
+        container_query_flags: &mut ComputedValueFlags,
     ) -> Option<ResolvedStyle> {
-        let MatchingResults {
-            rule_node,
-            mut flags,
-        } = self.match_pseudo(
+        let mut flags = ComputedValueFlags::empty();
+        let rule_node = self.match_pseudo(
             &originating_element_style.style.0,
             pseudo,
             VisitedHandlingMode::AllLinksUnvisited,
-        )?;
+            &mut flags,
+        );
+        *container_query_flags |= flags & ComputedValueFlags::container_query_flags();
+        let rule_node = rule_node?;
 
         let mut visited_rules = None;
         if originating_element_style.style().visited_style().is_some() {
-            visited_rules = self
-                .match_pseudo(
-                    &originating_element_style.style.0,
-                    pseudo,
-                    VisitedHandlingMode::RelevantLinkVisited,
-                )
-                .map(|results| {
-                    flags |= results.flags;
-                    results.rule_node
-                });
+            visited_rules = self.match_pseudo(
+                &originating_element_style.style.0,
+                pseudo,
+                VisitedHandlingMode::RelevantLinkVisited,
+                &mut flags,
+            );
         }
 
         self.cascade_eager_pseudo_style(
@@ -558,7 +582,8 @@ where
         originating_element_style: &ComputedValues,
         pseudo_element: &PseudoElement,
         visited_handling: VisitedHandlingMode,
-    ) -> Option<MatchingResults> {
+        flags: &mut ComputedValueFlags,
+    ) -> Option<StrongRuleNode> {
         debug!(
             "Match pseudo {:?} for {:?}, visited: {:?}",
             self.element, pseudo_element, visited_handling
@@ -602,19 +627,17 @@ where
             &mut applicable_declarations,
             &mut matching_context,
         );
+        *flags |= matching_context.extra_data.cascade_input_flags;
 
         if applicable_declarations.is_empty() {
             return None;
         }
 
-        let rule_node = stylist
-            .rule_tree()
-            .compute_rule_node(&mut applicable_declarations, &self.context.shared.guards);
-
-        Some(MatchingResults {
-            rule_node,
-            flags: matching_context.extra_data.cascade_input_flags,
-        })
+        Some(
+            stylist
+                .rule_tree()
+                .compute_rule_node(&mut applicable_declarations, &self.context.shared.guards),
+        )
     }
 
     /// Resolve the starting style by recascading with @starting-style rules included, similar to

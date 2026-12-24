@@ -217,39 +217,44 @@ impl CascadeInputs {
 /// A list of cascade inputs for eagerly-cascaded pseudo-elements.
 /// The list is stored inline.
 #[derive(Debug)]
-pub struct EagerPseudoCascadeInputs(Option<[Option<CascadeInputs>; EAGER_PSEUDO_COUNT]>);
+pub struct EagerPseudoCascadeInputs {
+    inputs: Option<[Option<CascadeInputs>; EAGER_PSEUDO_COUNT]>,
+    /// See `EagerPseudoStyles::container_query_flags`.
+    pub container_query_flags: ComputedValueFlags,
+}
 
 // Manually implement `Clone` here because the derived impl of `Clone` for
 // array types assumes the value inside is `Copy`.
 impl Clone for EagerPseudoCascadeInputs {
     fn clone(&self) -> Self {
-        if self.0.is_none() {
-            return EagerPseudoCascadeInputs(None);
+        EagerPseudoCascadeInputs {
+            inputs: self
+                .inputs
+                .as_ref()
+                .map(|inputs| std::array::from_fn(|i| inputs[i].clone())),
+            container_query_flags: self.container_query_flags,
         }
-        let self_inputs = self.0.as_ref().unwrap();
-        let mut inputs: [Option<CascadeInputs>; EAGER_PSEUDO_COUNT] = Default::default();
-        for i in 0..EAGER_PSEUDO_COUNT {
-            inputs[i] = self_inputs[i].clone();
-        }
-        EagerPseudoCascadeInputs(Some(inputs))
     }
 }
 
 impl EagerPseudoCascadeInputs {
     /// Construct inputs from previous cascade results, if any.
     fn new_from_style(styles: &EagerPseudoStyles) -> Self {
-        EagerPseudoCascadeInputs(styles.as_optional_array().map(|styles| {
-            let mut inputs: [Option<CascadeInputs>; EAGER_PSEUDO_COUNT] = Default::default();
-            for i in 0..EAGER_PSEUDO_COUNT {
-                inputs[i] = styles[i].as_ref().map(|s| CascadeInputs::new_from_style(s));
-            }
-            inputs
-        }))
+        EagerPseudoCascadeInputs {
+            inputs: styles.as_optional_array().map(|styles| {
+                let mut inputs: [Option<CascadeInputs>; EAGER_PSEUDO_COUNT] = Default::default();
+                for i in 0..EAGER_PSEUDO_COUNT {
+                    inputs[i] = styles[i].as_ref().map(|s| CascadeInputs::new_from_style(s));
+                }
+                inputs
+            }),
+            container_query_flags: styles.container_query_flags(),
+        }
     }
 
     /// Returns the list of rules, if they exist.
     pub fn into_array(self) -> Option<[Option<CascadeInputs>; EAGER_PSEUDO_COUNT]> {
-        self.0
+        self.inputs
     }
 }
 

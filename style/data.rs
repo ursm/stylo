@@ -61,19 +61,22 @@ bitflags! {
 pub struct EagerPseudoStyles(Option<Arc<EagerPseudoArray>>);
 
 #[derive(Default)]
-struct EagerPseudoArray(EagerPseudoArrayInner);
+struct EagerPseudoArray {
+    styles: EagerPseudoArrayInner,
+    container_query_flags: ComputedValueFlags,
+}
 type EagerPseudoArrayInner = [Option<Arc<ComputedValues>>; EAGER_PSEUDO_COUNT];
 
 impl Deref for EagerPseudoArray {
     type Target = EagerPseudoArrayInner;
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.styles
     }
 }
 
 impl DerefMut for EagerPseudoArray {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+        &mut self.styles
     }
 }
 
@@ -81,11 +84,10 @@ impl DerefMut for EagerPseudoArray {
 // array types assumes the value inside is `Copy`.
 impl Clone for EagerPseudoArray {
     fn clone(&self) -> Self {
-        let mut clone = Self::default();
-        for i in 0..EAGER_PSEUDO_COUNT {
-            clone[i] = self.0[i].clone();
+        Self {
+            styles: std::array::from_fn(|i| self.styles[i].clone()),
+            container_query_flags: self.container_query_flags,
         }
-        clone
     }
 }
 
@@ -122,7 +124,7 @@ impl EagerPseudoStyles {
     pub fn as_optional_array(&self) -> Option<&EagerPseudoArrayInner> {
         match self.0 {
             None => None,
-            Some(ref x) => Some(&x.0),
+            Some(ref x) => Some(&x.styles),
         }
     }
 
@@ -147,6 +149,23 @@ impl EagerPseudoStyles {
         }
         let arr = Arc::make_mut(self.0.as_mut().unwrap());
         arr[pseudo.eager_index()] = Some(value);
+    }
+
+    /// What the container queries of the pseudo-elements' rules depend on
+    /// (`ComputedValueFlags::container_query_flags`), whether they match now or not: those of a
+    /// pseudo-element that isn't generated, which has no style to hold them, among them.
+    pub fn container_query_flags(&self) -> ComputedValueFlags {
+        self.0
+            .as_ref()
+            .map_or(ComputedValueFlags::empty(), |p| p.container_query_flags)
+    }
+
+    /// Adds to what the container queries of the pseudo-elements' rules depend on.
+    pub fn add_container_query_flags(&mut self, flags: ComputedValueFlags) {
+        if self.container_query_flags().contains(flags) {
+            return;
+        }
+        Arc::make_mut(self.0.get_or_insert_with(Default::default)).container_query_flags |= flags;
     }
 }
 
@@ -212,6 +231,7 @@ impl ElementStyles {
             usage = std::cmp::max(usage, usage_from_flags(style.flags));
         });
 
+        usage = std::cmp::max(usage, usage_from_flags(self.pseudos.container_query_flags()));
         for pseudo_style in self.pseudos.as_array() {
             if let Some(ref pseudo_style) = pseudo_style {
                 usage = std::cmp::max(usage, usage_from_flags(pseudo_style.flags));
@@ -391,16 +411,18 @@ pub enum RestyleKind {
     CascadeOnly,
 }
 
-fn needs_to_match_self(hint: RestyleHint, style: &ComputedValues) -> bool {
+/// Whether the element is to be matched again, or a pseudo-element of it is, which only the
+/// element's own matching does.
+fn needs_to_match_self(hint: RestyleHint, style: &ComputedValues, pseudos: &EagerPseudoStyles) -> bool {
     if hint.intersects(RestyleHint::RESTYLE_SELF) {
         return true;
     }
     if hint.intersects(RestyleHint::RESTYLE_SELF_IF_PSEUDO) && style.is_pseudo_style() {
         return true;
     }
+    let container_query_flags = || style.flags | pseudos.container_query_flags();
     if hint.intersects(RestyleHint::RESTYLE_IF_AFFECTED_BY_ANCESTOR_FONT)
-        && style
-            .flags
+        && container_query_flags()
             .intersects(ComputedValueFlags::USES_FONT_RELATIVE_UNITS_ON_CONTAINER_QUERIES)
     {
         return true;
@@ -408,9 +430,7 @@ fn needs_to_match_self(hint: RestyleHint, style: &ComputedValues) -> bool {
     hint.intersects(
         RestyleHint::RESTYLE_IF_AFFECTED_BY_STYLE_QUERIES
             | RestyleHint::RESTYLE_IF_AFFECTED_BY_NAMED_STYLE_CONTAINER,
-    ) && style
-        .flags
-        .intersects(ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY)
+    ) && container_query_flags().intersects(ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY)
 }
 
 fn needs_to_recascade_self(hint: RestyleHint, style: &ComputedValues) -> bool {
@@ -546,7 +566,7 @@ impl ElementData {
             return None;
         }
 
-        if needs_to_match_self(hint, style) {
+        if needs_to_match_self(hint, style, &self.styles.pseudos) {
             return Some(RestyleKind::MatchAndCascade);
         }
 

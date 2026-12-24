@@ -4,11 +4,13 @@
 
 //! Traversing the DOM tree; the bloom filter.
 
+use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::{ElementCascadeInputs, SharedStyleContext, StyleContext};
 use crate::data::{ElementData, ElementStyles, RestyleKind};
 use crate::dom::{OpaqueNode, TElement, TNode};
 use crate::invalidation::element::restyle_hints::RestyleHint;
 use crate::matching::MatchMethods;
+use crate::properties::ComputedValues;
 use crate::selector_parser::PseudoElement;
 use crate::sharing::StyleSharingTarget;
 use crate::style_resolver::{PseudoElementResolution, StyleResolverForElement};
@@ -493,6 +495,16 @@ where
     }
 }
 
+/// Whether the rules of an element's pseudo-elements, whose style is recascaded to `new`, are to be
+/// matched again all the same: the container their style queries ask is the element itself.
+fn pseudos_need_rematching(old: &ElementStyles, new: &ComputedValues) -> bool {
+    old.pseudos
+        .container_query_flags()
+        .contains(ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY)
+        && (old.primary().custom_properties() != new.custom_properties()
+            || old.primary().clone_container_name() != new.clone_container_name())
+}
+
 fn compute_style<E>(
     traversal_data: &PerLevelTraversalData,
     context: &mut StyleContext<E>,
@@ -513,7 +525,8 @@ where
     }
 
     let mut important_rules_changed = false;
-    let new_styles = match kind {
+    let rematches = matches!(kind, MatchAndCascade);
+    let mut new_styles = match kind {
         MatchAndCascade => {
             debug_assert!(
                 !context.shared.traversal_flags.for_animation_only() || !data.has_styles(),
@@ -626,6 +639,20 @@ where
             new_styles
         },
     };
+
+    if !rematches && pseudos_need_rematching(&data.styles, new_styles.primary_style()) {
+        context
+            .thread_local
+            .bloom_filter
+            .insert_parents_recovering(element, traversal_data.current_dom_depth);
+        new_styles.pseudos = StyleResolverForElement::new(
+            element,
+            context,
+            RuleInclusion::All,
+            PseudoElementResolution::IfApplicable,
+        )
+        .resolve_pseudo_styles_with_default_parents(&new_styles.primary);
+    }
 
     element.finish_restyle(context, data, new_styles, important_rules_changed)
 }

@@ -547,6 +547,21 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         }
     }
 
+    /// Changes a `display: contents` the element can't have to `display: none`. (Its
+    /// pseudo-elements keep theirs.)
+    #[cfg(feature = "servo")]
+    fn adjust_for_prohibited_display_contents<E>(&mut self, element: Option<E>)
+    where
+        E: TElement,
+    {
+        if self.style.get_box().clone_display() == Display::Contents
+            && self.style.pseudo.is_none()
+            && element.is_some_and(|e| e.display_contents_is_none())
+        {
+            self.style.mutate_box().set_display(Display::None);
+        }
+    }
+
     /// <textarea>'s editor root needs to inherit the overflow value from its
     /// parent, but we need to make sure it's still scrollable.
     #[cfg(feature = "gecko")]
@@ -1062,9 +1077,9 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         // );
 
         self.adjust_for_visited(element);
+        self.adjust_for_prohibited_display_contents(element);
         #[cfg(feature = "gecko")]
         {
-            self.adjust_for_prohibited_display_contents(element);
             self.adjust_for_fieldset_content();
             self.adjust_for_text_control_editing_root();
         }

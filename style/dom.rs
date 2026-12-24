@@ -756,6 +756,14 @@ pub trait TElement:
     /// native anonymous content can opt out of this style fixup.)
     fn skip_item_display_fixup(&self) -> bool;
 
+    /// Whether a `display: contents` of this element computes to `none`, as it does of one whose
+    /// box isn't all its own: https://drafts.csswg.org/css-display/#unbox (Gecko's are the style
+    /// adjuster's to tell.)
+    #[cfg(feature = "servo")]
+    fn display_contents_is_none(&self) -> bool {
+        false
+    }
+
     /// In Gecko, element has a flag that represents the element may have
     /// any type of animations or not to bail out animation stuff early.
     /// Whereas Servo doesn't have such flag.

@@ -25,8 +25,9 @@ use crate::rule_tree::RuleCascadeFlags;
 use crate::rule_tree::{CascadeLevel, CascadeOrigin, StrongRuleNode};
 use crate::selector_parser::{PseudoElement, RestyleDamage};
 use crate::shared_lock::Locked;
-use crate::style_resolver::StyleResolverForElement;
-use crate::style_resolver::{PseudoElementResolution, ResolvedElementStyles};
+use crate::style_resolver::{
+    PrimaryStyle, PseudoElementResolution, ResolvedElementStyles, StyleResolverForElement,
+};
 use crate::stylesheets::layer_rule::LayerOrder;
 use crate::stylist::RuleInclusion;
 use crate::traversal_flags::TraversalFlags;
@@ -221,7 +222,8 @@ trait PrivateMatchMethods: TElement {
     fn after_change_style(
         &self,
         context: &mut StyleContext<Self>,
-        primary_style: &Arc<ComputedValues>,
+        style: &Arc<ComputedValues>,
+        pseudo: Option<(&PseudoElement, &PrimaryStyle)>,
     ) -> Option<Arc<ComputedValues>> {
         // Actually `PseudoElementResolution` doesn't really matter.
         StyleResolverForElement::new(
@@ -230,7 +232,7 @@ trait PrivateMatchMethods: TElement {
             RuleInclusion::All,
             PseudoElementResolution::IfApplicable,
         )
-        .after_change_style(primary_style)
+        .after_change_style(style, pseudo)
     }
 
     fn needs_animations_update(
@@ -344,25 +346,27 @@ trait PrivateMatchMethods: TElement {
         return true;
     }
 
-    /// The style a transition starts from where the element has no before-change style, or comes out of
+    /// The style a transition starts from where the element (or its pseudo-element, given with the
+    /// primary style it inherits from) has no before-change style, or comes out of
     /// `display: none`: its starting style (`@starting-style`), where one applies. (csim: a Servo build's embedder that
     /// runs the transitions itself starts them from it too.)
     fn maybe_resolve_starting_style(
         &self,
         context: &mut StyleContext<Self>,
         old_values: Option<&Arc<ComputedValues>>,
-        new_primary: &Arc<ComputedValues>,
+        new_values: &Arc<ComputedValues>,
+        pseudo: Option<(&PseudoElement, &PrimaryStyle)>,
     ) -> Option<Arc<ComputedValues>> {
         // For both cases:
         // If there is no transitions specified we don't have to resolve starting style.
-        if !new_primary.get_ui().specifies_transitions() {
+        if !new_values.get_ui().specifies_transitions() {
             return None;
         }
 
         // We resolve starting style only if we don't have before-change-style, or we change from
         // display:none.
         let from_none = old_values.is_some_and(|old| {
-            old.get_box().clone_display().is_none() && !new_primary.get_box().clone_display().is_none()
+            old.get_box().clone_display().is_none() && !new_values.get_box().clone_display().is_none()
         });
         if old_values.is_some() && !from_none {
             return None;
@@ -375,7 +379,7 @@ trait PrivateMatchMethods: TElement {
             PseudoElementResolution::IfApplicable,
         );
 
-        let starting_style = resolver.resolve_starting_style(new_primary)?;
+        let starting_style = resolver.resolve_starting_style(new_values, pseudo)?;
         if starting_style.style().clone_display().is_none() {
             return None;
         }
@@ -396,7 +400,7 @@ trait PrivateMatchMethods: TElement {
         old_values: Option<&Arc<ComputedValues>>,
         new_styles: &mut ResolvedElementStyles,
     ) -> Option<Arc<ComputedValues>> {
-        let starting_values = self.maybe_resolve_starting_style(context, old_values, new_styles.primary_style());
+        let starting_values = self.maybe_resolve_starting_style(context, old_values, new_styles.primary_style(), /* pseudo = */ None);
         let before_change_or_starting = starting_values.as_ref().or(old_values);
         let new_values = new_styles.primary_style_mut();
 
@@ -411,7 +415,7 @@ trait PrivateMatchMethods: TElement {
 
         let after_change_style =
             if self.has_css_transitions(context.shared, /* pseudo_element = */ None) {
-                self.after_change_style(context, new_values)
+                self.after_change_style(context, new_values, /* pseudo = */ None)
             } else {
                 None
             };
@@ -559,7 +563,7 @@ trait PrivateMatchMethods: TElement {
                 context,
                 &mut old_styles.primary,
                 new_resolved_styles.primary_style_mut(),
-                /* pseudo_element = */ None,
+                /* pseudo = */ None,
             );
 
         // If we have modified animation or transitions, we recascade style for this node — with the element's own
@@ -655,12 +659,18 @@ trait PrivateMatchMethods: TElement {
         };
 
         if !context.shared.traversal_flags.for_animation_only() {
-            let old_style = old_styles.pseudos.get(&pseudo_element).cloned();
+            // (…none of an element that was `display: none`, whose pseudo-elements were not rendered
+            // whatever style they had)
+            let old_style = old_styles
+                .pseudos
+                .get(&pseudo_element)
+                .filter(|_| !old_styles.is_display_none())
+                .cloned();
             self.process_animations_for_style(
                 context,
                 &old_style,
                 &style,
-                Some(pseudo_element.clone()),
+                Some((&pseudo_element, &new_resolved_styles.primary)),
             );
         }
 
@@ -718,9 +728,11 @@ trait PrivateMatchMethods: TElement {
         context: &mut StyleContext<Self>,
         old_values: &Option<Arc<ComputedValues>>,
         new_values: &Arc<ComputedValues>,
-        pseudo_element: Option<PseudoElement>,
+        pseudo: Option<(&PseudoElement, &PrimaryStyle)>,
     ) -> bool {
         use crate::animation::{AnimationSetKey, AnimationState};
+
+        let pseudo_element = pseudo.map(|(pseudo_element, _)| pseudo_element.clone());
 
         // We need to call this before accessing the `ElementAnimationSet` from the
         // map because this call will do a RwLock::read().
@@ -756,10 +768,11 @@ trait PrivateMatchMethods: TElement {
             Some(_) => None,
         };
 
-        // (…from the element's starting style where it has no before-change style, or comes out of `display: none`)
-        let starting_values = match pseudo_element {
-            None if self.runs_css_animations() => self.maybe_resolve_starting_style(context, old_values.as_ref(), new_values),
-            _ => None,
+        // (…from the starting style where there is no before-change style, or it comes out of `display: none`)
+        let starting_values = if embedder_runs_animations {
+            self.maybe_resolve_starting_style(context, old_values.as_ref(), new_values, pseudo)
+        } else {
+            None
         };
         let before_change_or_starting = starting_values.or_else(|| old_values.clone());
         let might_need_transitions_update = self.might_need_transitions_update(
@@ -771,7 +784,7 @@ trait PrivateMatchMethods: TElement {
 
         let mut after_change_style = None;
         if might_need_transitions_update {
-            after_change_style = self.after_change_style(context, new_values);
+            after_change_style = self.after_change_style(context, new_values, pseudo);
         }
 
         // An embedder that runs the CSS animations and transitions itself is told what to update, once the traversal

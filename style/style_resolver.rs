@@ -644,26 +644,46 @@ where
     /// how after_change_style works.
     pub fn resolve_starting_style(
         &mut self,
-        primary_style: &Arc<ComputedValues>,
+        style: &Arc<ComputedValues>,
+        pseudo: Option<(&PseudoElement, &PrimaryStyle)>,
     ) -> Option<ResolvedStyle> {
-        if !RuleTree::has_starting_style(primary_style.rules()) {
+        if !RuleTree::has_starting_style(style.rules()) {
             return None;
         }
         let inputs = CascadeInputs {
-            rules: Some(primary_style.rules().clone()),
-            visited_rules: primary_style.visited_rules().cloned(),
-            flags: primary_style.flags.for_cascade_inputs(),
+            rules: Some(style.rules().clone()),
+            visited_rules: style.visited_rules().cloned(),
+            flags: style.flags.for_cascade_inputs(),
             included_cascade_flags: RuleCascadeFlags::STARTING_STYLE,
         };
-        Some(self.cascade_style_and_visited_with_default_parents(inputs))
+        Some(self.recascade_with_default_parents(inputs, pseudo))
+    }
+
+    /// Cascade the rules of the element's style again, or those of an eager pseudo-element of it,
+    /// given with the primary style it inherits from.
+    fn recascade_with_default_parents(
+        &mut self,
+        inputs: CascadeInputs,
+        pseudo: Option<(&PseudoElement, &PrimaryStyle)>,
+    ) -> ResolvedStyle {
+        match pseudo {
+            None => self.cascade_style_and_visited_with_default_parents(inputs),
+            Some((pseudo, primary_style)) => self
+                .cascade_style_and_visited_for_pseudo_with_default_parents(
+                    inputs,
+                    pseudo,
+                    primary_style,
+                ),
+        }
     }
 
     /// If there is no transition rule in the ComputedValues, it returns None.
     pub fn after_change_style(
         &mut self,
-        primary_style: &Arc<ComputedValues>,
+        style: &Arc<ComputedValues>,
+        pseudo: Option<(&PseudoElement, &PrimaryStyle)>,
     ) -> Option<Arc<ComputedValues>> {
-        let rule_node = primary_style.rules();
+        let rule_node = style.rules();
         let without_transition_rules = RuleTree::remove_transition_rule_if_applicable(rule_node);
         if without_transition_rules == *rule_node {
             // We don't have transition rule in this case, so return None to let
@@ -674,12 +694,11 @@ where
         // FIXME(bug 868975): We probably need to transition visited style as well.
         let inputs = CascadeInputs {
             rules: Some(without_transition_rules),
-            visited_rules: primary_style.visited_rules().cloned(),
-            flags: primary_style.flags.for_cascade_inputs(),
+            visited_rules: style.visited_rules().cloned(),
+            flags: style.flags.for_cascade_inputs(),
             included_cascade_flags: RuleCascadeFlags::empty(),
         };
 
-        let style = self.cascade_style_and_visited_with_default_parents(inputs);
-        Some(style.0)
+        Some(self.recascade_with_default_parents(inputs, pseudo).0)
     }
 }

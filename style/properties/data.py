@@ -1299,8 +1299,10 @@ class PropertyRestrictions:
             props.add(p)
         # ::placeholder can't be SVG text
         props -= PropertyRestrictions.svg_text_properties()
-        # Historically ::placeholder's line-height was !important in the UA sheet.
-        props.remove("line-height")
+        # Historically ::placeholder's line-height was !important in the UA sheet. (A Servo build's
+        # embedder says so in its own, for the controls it holds of.)
+        if data.engine == "gecko":
+            props.remove("line-height")
 
         return props
 

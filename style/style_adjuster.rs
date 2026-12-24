@@ -790,6 +790,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
     /// the computed value of 'line-height' is 'normal'.
     ///
     /// https://github.com/w3c/csswg-drafts/issues/3257
+    #[cfg(feature = "gecko")]
     fn adjust_for_appearance<E>(&mut self, element: Option<E>)
     where
         E: TElement,
@@ -816,6 +817,38 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
             if !is_html_select_element {
                 return;
             }
+            self.style
+                .mutate_font()
+                .set_line_height(LineHeight::normal());
+        }
+    }
+
+    /// The same of a <select> a Servo build draws as a drop-down: of any `appearance` but `none`
+    /// and `base-select`, and no list box, which the embedder tells by its state.
+    #[cfg(feature = "servo")]
+    fn adjust_for_appearance<E>(&mut self, element: Option<E>)
+    where
+        E: TElement,
+    {
+        use crate::properties::longhands::appearance::computed_value::T as Appearance;
+        use crate::properties::longhands::line_height::computed_value::T as LineHeight;
+
+        if self.style.pseudo.is_some()
+            || self.style.get_font().clone_line_height() == LineHeight::normal()
+        {
+            return;
+        }
+        let is_drop_down = element.is_some_and(|e| {
+            e.is_html_element()
+                && e.local_name() == &*local_name!("select")
+                && !e.state().contains(dom::ElementState::SERVO_LIST_BOX)
+        });
+        if is_drop_down
+            && !matches!(
+                self.style.get_box().clone_appearance(),
+                Appearance::None | Appearance::BaseSelect
+            )
+        {
             self.style
                 .mutate_font()
                 .set_line_height(LineHeight::normal());

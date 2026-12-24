@@ -220,6 +220,29 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         element.is_some_and(|e| e.skip_item_display_fixup())
     }
 
+    /// Whether the box is laid out in a flex or grid container: the layout parent, unless the
+    /// embedder has the element in a box of its own.
+    fn is_in_item_container<E>(&self, layout_parent_style: &ComputedValues, element: Option<E>) -> bool
+    where
+        E: TElement,
+    {
+        let parent_style = self.style.inherited_style;
+        let embedder_says = match self.style.pseudo {
+            None => element.and_then(|e| e.is_in_item_container(Some(parent_style))),
+            // The boxes of a `display: contents` element's pseudo-elements are in its place.
+            Some(_) if parent_style.is_display_contents() => {
+                element.and_then(|e| e.is_in_item_container(None))
+            },
+            Some(_) => None,
+        };
+        embedder_says.unwrap_or_else(|| {
+            layout_parent_style
+                .get_box()
+                .clone_display()
+                .is_item_container()
+        })
+    }
+
     /// Apply the blockification rules based on the table in CSS 2.2 section 9.7.
     /// <https://drafts.csswg.org/css2/visuren.html#dis-pos-flo>
     /// A ::marker pseudo-element with 'list-style-position:outside' needs to
@@ -230,6 +253,12 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
     where
         E: TElement,
     {
+        let display = self.style.get_box().clone_display();
+        let blockified_display = display.equivalent_block_display(self.style.is_root_element);
+        if display == blockified_display {
+            return;
+        }
+
         let mut blockify = false;
         macro_rules! blockify_if {
             ($if_what:expr) => {
@@ -241,8 +270,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
 
         blockify_if!(self.style.is_root_element);
         if !self.skip_item_display_fixup(element) {
-            let parent_display = layout_parent_style.get_box().clone_display();
-            blockify_if!(parent_display.is_item_container());
+            blockify_if!(self.is_in_item_container(layout_parent_style, element));
         }
 
         let is_item_or_root = blockify;
@@ -250,13 +278,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         blockify_if!(self.style.is_floating());
         blockify_if!(self.style.is_absolutely_positioned());
 
-        if !blockify {
-            return;
-        }
-
-        let display = self.style.get_box().clone_display();
-        let blockified_display = display.equivalent_block_display(self.style.is_root_element);
-        if display != blockified_display {
+        if blockify {
             self.style
                 .mutate_box()
                 .set_adjusted_display(blockified_display, is_item_or_root);

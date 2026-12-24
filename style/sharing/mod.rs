@@ -874,6 +874,11 @@ impl<E: TElement> StyleSharingCache<E> {
             return None;
         }
 
+        if !checks::are_in_same_item_container(target.element, candidate.element) {
+            trace!("Miss: Item container");
+            return None;
+        }
+
         if !checks::revalidate(target, candidate, shared, bloom, selector_caches) {
             trace!("Miss: Revalidation");
             return None;
@@ -957,6 +962,9 @@ impl<E: TElement> StyleSharingCache<E> {
             // unvisited styles. We don't check for visitedness and just refuse to share for links
             // entirely, so that visitedness doesn't affect timing.
             if target.is_link() || candidate.element.is_link() {
+                return None;
+            }
+            if !checks::are_in_same_item_container(target, candidate.element) {
                 return None;
             }
 

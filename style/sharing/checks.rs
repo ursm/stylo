@@ -183,6 +183,16 @@ where
     true
 }
 
+/// Whether the embedder has both elements in a flex or grid container or neither, which it may say
+/// by more than their rules and their parent's style.
+#[inline]
+pub fn are_in_same_item_container<E>(target: E, candidate: E) -> bool
+where
+    E: TElement,
+{
+    target.is_in_item_container(None) == candidate.is_in_item_container(None)
+}
+
 /// Whether two elements have compatible tree-counting functions.
 pub fn have_shareable_tree_counting_functions<E>(
     target: &StyleSharingTarget<E>,

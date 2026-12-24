@@ -756,6 +756,14 @@ pub trait TElement:
     /// native anonymous content can opt out of this style fixup.)
     fn skip_item_display_fixup(&self) -> bool;
 
+    /// Whether this element's box is in a flex or grid container, where it is in another box than
+    /// its layout parent's, as the contents of a `<details>` are in its `::details-content`'s; `None`
+    /// where the layout parent's style says it. `parent_style` is the style of the element's parent,
+    /// if the caller has one the parent's data may not hold.
+    fn is_in_item_container(&self, _parent_style: Option<&ComputedValues>) -> Option<bool> {
+        None
+    }
+
     /// Whether a `display: contents` of this element computes to `none`, as it does of one whose
     /// box isn't all its own: https://drafts.csswg.org/css-display/#unbox (Gecko's are the style
     /// adjuster's to tell.)

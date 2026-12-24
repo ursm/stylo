@@ -73,10 +73,12 @@ impl<'a> Iterator for Iter<'a> {
                 },
             };
             // If the property is overridden by a descendant we've already visited it.
-            for descendant in &self.descendants {
-                if descendant.own_properties.contains_key(name) {
-                    continue;
-                }
+            if self
+                .descendants
+                .iter()
+                .any(|descendant| descendant.own_properties.contains_key(name))
+            {
+                continue;
             }
             return Some((name, value));
         }
@@ -131,9 +133,15 @@ impl Inner {
         self.parent.as_ref()?.get(name)
     }
 
+    /// Whether there's an entry for the property, a removed one included.
+    fn contains(&self, name: &Name) -> bool {
+        self.own_properties.contains_key(name)
+            || self.parent.as_ref().is_some_and(|p| p.contains(name))
+    }
+
     fn insert(&mut self, name: &Name, value: Option<ComputedRegisteredValue>) {
         let new = self.own_properties.insert(name.clone(), value).is_none();
-        if new && self.parent.as_ref().map_or(true, |p| p.get(name).is_none()) {
+        if new && self.parent.as_ref().is_none_or(|p| !p.contains(name)) {
             self.len += 1;
         }
     }

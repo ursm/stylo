@@ -137,6 +137,21 @@ impl ToCss for PseudoElement {
 impl ::selectors::parser::PseudoElement for PseudoElement {
     type Impl = SelectorImpl;
 
+    // ::slotted() takes a tree-abiding pseudo-element after it, which an element-backed one always is:
+    // https://drafts.csswg.org/css-shadow-1/#slotted-pseudo
+    // https://drafts.csswg.org/css-pseudo-4/#treelike
+    fn valid_after_slotted(&self) -> bool {
+        matches!(
+            self,
+            Self::Before
+                | Self::After
+                | Self::Marker
+                | Self::Placeholder
+                | Self::FileSelectorButton
+                | Self::DetailsContent
+        )
+    }
+
     fn parses_as_element_backed(&self) -> bool {
         matches!(self, Self::DetailsContent)
     }

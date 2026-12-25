@@ -976,6 +976,21 @@ pub mod column_rule {
             column_rule_color: unwrap_or_initial!(column_rule_color),
         })
     }
+
+    // (csim: what is initial left out, as of a border's; it wrote all three)
+    impl<'a> ToCss for LonghandsToSerialize<'a> {
+        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+        where
+            W: fmt::Write,
+        {
+            super::serialize_directional_border(
+                dest,
+                self.column_rule_width,
+                self.column_rule_style,
+                self.column_rule_color,
+            )
+        }
+    }
 }
 
 pub mod text_wrap {
@@ -3840,18 +3855,9 @@ pub mod mask {
                     writer.item(repeat)?;
                 }
 
-                #[cfg(feature = "gecko")]
-                {
-                    if has_origin || (has_clip && *clip != Clip::NoClip) {
-                        writer.item(origin)?;
-                    }
-                }
-
-                #[cfg(feature = "servo")]
-                {
-                    if has_origin || has_clip {
-                        writer.item(origin)?;
-                    }
+                // (csim: `no-clip` alone in a Servo build too, which has it)
+                if has_origin || (has_clip && *clip != Clip::NoClip) {
+                    writer.item(origin)?;
                 }
 
                 if has_clip && *clip != From::from(*origin) {

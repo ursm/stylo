@@ -848,7 +848,6 @@ impl PositionTryOrder {
     Debug,
     Eq,
     MallocSizeOf,
-    Parse,
     PartialEq,
     Serialize,
     SpecifiedValueInfo,
@@ -858,7 +857,7 @@ impl PositionTryOrder {
     ToShmem,
     ToTyped,
 )]
-#[css(bitflags(single = "always", mixed = "anchors-valid,anchors-visible,no-overflow"))]
+#[css(bitflags(single = "always", mixed = "anchor-valid,anchor-visible,no-overflow"))]
 #[repr(C)]
 /// Specified keyword values for the position-visibility property.
 pub struct PositionVisibility(u8);
@@ -866,10 +865,10 @@ bitflags! {
     impl PositionVisibility: u8 {
         /// Element is displayed without regard for its anchors or its overflowing status.
         const ALWAYS = 0;
-        /// anchors-valid
-        const ANCHORS_VALID = 1 << 0;
-        /// anchors-visible
-        const ANCHORS_VISIBLE = 1 << 1;
+        /// anchor-valid
+        const ANCHOR_VALID = 1 << 0;
+        /// anchor-visible
+        const ANCHOR_VISIBLE = 1 << 1;
         /// no-overflow
         const NO_OVERFLOW = 1 << 2;
     }
@@ -886,6 +885,33 @@ impl PositionVisibility {
     /// Returns the initial value of position-visibility
     pub fn always() -> Self {
         Self::ALWAYS
+    }
+}
+
+impl Parse for PositionVisibility {
+    /// `always | [ anchor-valid || anchor-visible || no-overflow ]`, with the older names that css-anchor-position-1 §6.6
+    /// lets an implementation take for the first two.
+    fn parse<'i, 't>(
+        _: &ParserContext,
+        input: &mut Parser<'i, 't>,
+    ) -> Result<Self, ParseError<'i>> {
+        let mut result = Self::empty();
+        loop {
+            let flag = input.try_parse(|input| -> Result<Self, ParseError<'i>> {
+                Ok(try_match_ident_ignore_ascii_case! { input,
+                    "always" if result.is_empty() => Self::ALWAYS,
+                    "anchor-valid" | "anchors-valid" => Self::ANCHOR_VALID,
+                    "anchor-visible" | "anchors-visible" => Self::ANCHOR_VISIBLE,
+                    "no-overflow" => Self::NO_OVERFLOW,
+                })
+            });
+            match flag {
+                Ok(flag) if flag == Self::ALWAYS => return Ok(flag),
+                Ok(flag) if !result.contains(flag) => result |= flag,
+                Err(..) if !result.is_empty() => return Ok(result),
+                _ => return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError)),
+            }
+        }
     }
 }
 

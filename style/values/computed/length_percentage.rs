@@ -987,32 +987,38 @@ impl NonNegativeLengthPercentage {
     }
 }
 
+// (csim: a percentage that is no `anchor()`'s side stays what it is: as much of the containing block, from the other side)
 impl TryTacticAdjustment for LengthPercentage {
     fn try_tactic_adjustment(&mut self, old_side: PhysicalSide, new_side: PhysicalSide) {
-        match self.unpack_mut() {
-            UnpackedMut::Calc(calc) => calc.node.try_tactic_adjustment(old_side, new_side),
-            UnpackedMut::Percentage(mut p) => {
-                p.try_tactic_adjustment(old_side, new_side);
-                *self = Self::new_percent(p);
-            },
-            UnpackedMut::Length(..) => {},
+        if let UnpackedMut::Calc(calc) = self.unpack_mut() {
+            calc.node.adjust_anchor_functions(old_side, new_side);
         }
     }
 }
 
 impl TryTacticAdjustment for GenericAnchorFunctionFallback<ComputedLeaf> {
     fn try_tactic_adjustment(&mut self, old_side: PhysicalSide, new_side: PhysicalSide) {
-        self.node.try_tactic_adjustment(old_side, new_side)
+        self.node.adjust_anchor_functions(old_side, new_side)
     }
 }
 
-impl TryTacticAdjustment for CalcNode {
-    fn try_tactic_adjustment(&mut self, old_side: PhysicalSide, new_side: PhysicalSide) {
+impl CalcNode {
+    fn adjust_anchor_functions(&mut self, old_side: PhysicalSide, new_side: PhysicalSide) {
         self.visit_depth_first(|node| match node {
-            Self::Leaf(ComputedLeaf::Percentage(p)) => p.try_tactic_adjustment(old_side, new_side),
             Self::Anchor(a) => a.try_tactic_adjustment(old_side, new_side),
             Self::AnchorSize(a) => a.try_tactic_adjustment(old_side, new_side),
             _ => {},
+        });
+    }
+}
+
+// The side of an `anchor()` in a `calc()`.
+impl TryTacticAdjustment for CalcNode {
+    fn try_tactic_adjustment(&mut self, old_side: PhysicalSide, new_side: PhysicalSide) {
+        self.visit_depth_first(|node| {
+            if let Self::Leaf(ComputedLeaf::Percentage(p)) = node {
+                p.try_tactic_adjustment(old_side, new_side);
+            }
         });
     }
 }

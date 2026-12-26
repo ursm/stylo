@@ -945,7 +945,6 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         wm: WritingMode,
     ) {
         debug_assert!(!tactic.is_empty());
-        // TODO: Flip inset / margin / sizes percentages and anchor lookup sides as necessary.
         for tactic in tactic.iter() {
             use PositionTryFallbacksTryTacticKeyword::*;
             match tactic {

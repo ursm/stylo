@@ -980,7 +980,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
     ) {
         let pos = self.style.get_position();
         let old = pos.clone_position_area();
-        let new = old.with_tactic(wm, tactic);
+        let new = old.with_tactic(wm, self.style.writing_mode, tactic);
         if new == old {
             return;
         }

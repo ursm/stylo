@@ -1515,28 +1515,56 @@ impl PositionArea {
     }
 
     fn flip_logical_axis(&mut self, wm: WritingMode, axis: LogicalAxis) {
-        if self.first.axis().to_logical(wm, LogicalAxis::Block) == Some(axis) {
-            self.first = self.first.flip_track();
-        } else {
-            self.second = self.second.flip_track();
-        }
+        // (csim: `center` and `span-all` have no axis but the one the other keyword leaves them)
+        let first = self.first.axis().to_logical(wm, LogicalAxis::Block);
+        let second = self.second.axis().to_logical(wm, LogicalAxis::Inline);
+        let flips_first = match (first, second) {
+            (Some(first), _) => first == axis,
+            (None, Some(second)) => second != axis,
+            (None, None) => axis == LogicalAxis::Block,
+        };
+        let keyword = if flips_first { &mut self.first } else { &mut self.second };
+        *keyword = keyword.flip_track();
     }
 
-    fn flip_start(&mut self) {
-        self.first = self.first.with_axis(self.first.axis().flip());
-        self.second = self.second.with_axis(self.second.axis().flip());
+    fn flip_start(&mut self, wm: WritingMode) {
+        // (csim: the first of two keywords that name no axis is the block axis's, and the physical sides are those the two
+        // axes start from)
+        let has_no_axis =
+            |k: PositionAreaKeyword| matches!(k.axis(), PositionAreaAxis::Inferred | PositionAreaAxis::None);
+        if has_no_axis(self.first) && has_no_axis(self.second) {
+            std::mem::swap(&mut self.first, &mut self.second);
+            return;
+        }
+        let is_far = |side| matches!(side, PhysicalSide::Right | PhysicalSide::Bottom);
+        let mirrored =
+            is_far(wm.block_start_physical_side()) != is_far(wm.inline_start_physical_side());
+        for keyword in [&mut self.first, &mut self.second] {
+            let axis = keyword.axis();
+            *keyword = keyword.with_axis(axis.flip());
+            if mirrored && matches!(axis, PositionAreaAxis::Horizontal | PositionAreaAxis::Vertical) {
+                *keyword = keyword.flip_track();
+            }
+        }
+        self.canonicalize_order();
     }
 
     /// Applies a try tactic to this `<position-area>` value.
+    ///
+    /// (csim: in the writing mode `wm` of the containing block, that of the element `self_wm`, which its `self-` keywords go by)
     pub fn with_tactic(
         mut self,
         wm: WritingMode,
+        self_wm: WritingMode,
         tactic: PositionTryFallbacksTryTacticKeyword,
     ) -> Self {
         self.make_missing_second_explicit();
+        if self_wm != wm && (self.first.self_wm() || self.second.self_wm()) {
+            self = self.to_physical(wm, self_wm);
+        }
         let axis_to_flip = match tactic {
             PositionTryFallbacksTryTacticKeyword::FlipStart => {
-                self.flip_start();
+                self.flip_start(wm);
                 return self;
             },
             PositionTryFallbacksTryTacticKeyword::FlipBlock => LogicalAxis::Block,

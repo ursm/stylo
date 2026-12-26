@@ -33,7 +33,7 @@ use std::convert::AsRef;
 use strum::IntoEnumIterator;
 use strum_macros::{AsRefStr, EnumIter};
 use style_traits::values::specified::AllowedNumericType;
-use style_traits::{ParseError, SpecifiedValueInfo, StyleParseErrorKind};
+use style_traits::{ParseError, ParsingMode, SpecifiedValueInfo, StyleParseErrorKind};
 use thin_vec::ThinVec;
 
 /// The name of the mathematical function that we're parsing.
@@ -1154,7 +1154,11 @@ impl CalcNode {
                         return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
                     }
 
-                    if !context.has_element_context() {
+                    if !context.has_element_context()
+                        || context
+                            .parsing_mode
+                            .contains(ParsingMode::DISALLOW_COMPUTATIONALLY_DEPENDENT)
+                    {
                         return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
                     }
 

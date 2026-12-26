@@ -78,6 +78,13 @@ pub enum PseudoElement {
     ServoTableGrid,
     ServoTableWrapper,
 
+    // (csim) The parts of a customizable `<select>` (HTML §15.5.16, css-forms-1): the check mark before a picker's option
+    // and the drop-down's icon, computed on request as `::marker` is, and `::picker(select)`, the box the options are in,
+    // which the embedder has an element of.
+    Checkmark,
+    PickerIcon,
+    Picker,
+
     // (csim) `::highlight(<custom-ident>)` (CSS Highlight API), parsed and never styled here: a selector naming one is a
     // valid selector, as in Chrome and Firefox.
     Highlight(Atom),
@@ -89,7 +96,7 @@ pub enum PseudoElement {
 }
 
 /// The count of all pseudo-elements. (`UnknownWebkit` last: its discriminant is the count less one.)
-pub const PSEUDO_COUNT: usize = 24;
+pub const PSEUDO_COUNT: usize = 27;
 
 impl ToCss for PseudoElement {
     fn to_css<W>(&self, dest: &mut W) -> fmt::Result
@@ -129,6 +136,9 @@ impl ToCss for PseudoElement {
             ServoAnonymousTableRow => "::-servo-anonymous-table-row",
             ServoTableGrid => "::-servo-table-grid",
             ServoTableWrapper => "::-servo-table-wrapper",
+            Checkmark => "::checkmark",
+            PickerIcon => "::picker-icon",
+            Picker => "::picker(select)",
             UnknownWebkit(..) | Highlight(..) => unreachable!(),
         })
     }
@@ -149,11 +159,19 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
                 | Self::Placeholder
                 | Self::FileSelectorButton
                 | Self::DetailsContent
+                | Self::Checkmark
+                | Self::PickerIcon
+                | Self::Picker
         )
     }
 
     fn parses_as_element_backed(&self) -> bool {
-        matches!(self, Self::DetailsContent)
+        matches!(self, Self::DetailsContent | Self::Picker)
+    }
+
+    // `::picker(select):popover-open` is the open picker (HTML §15.5.16).
+    fn accepts_state_pseudo_classes(&self) -> bool {
+        matches!(self, Self::Picker)
     }
 }
 
@@ -272,7 +290,7 @@ impl PseudoElement {
     /// fixup.
     #[inline]
     pub fn skip_item_display_fixup(&self) -> bool {
-        !self.is_before_or_after()
+        !(self.is_before_or_after() || matches!(self, Self::Checkmark | Self::PickerIcon))
     }
 
     /// Whether this pseudo-element is precomputed.
@@ -304,6 +322,9 @@ impl PseudoElement {
             | PseudoElement::Marker
             | PseudoElement::Placeholder
             | PseudoElement::DetailsContent
+            | PseudoElement::Checkmark
+            | PseudoElement::PickerIcon
+            | PseudoElement::Picker
             | PseudoElement::SliderFill
             | PseudoElement::SliderThumb
             | PseudoElement::SliderTrack
@@ -774,6 +795,8 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "first-line" => FirstLine,
             "marker" => Marker,
             "details-content" => DetailsContent,
+            "checkmark" => Checkmark,
+            "picker-icon" => PickerIcon,
             "color-swatch" => ColorSwatch,
             "placeholder" => Placeholder,
             "-servo-text-control-inner-container" => {
@@ -845,6 +868,10 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
     ) -> Result<PseudoElement, ParseError<'i>> {
         if name.eq_ignore_ascii_case("highlight") {
             return Ok(PseudoElement::Highlight(Atom::from(arguments.expect_ident()?.as_ref())));
+        }
+        if name.eq_ignore_ascii_case("picker") {
+            arguments.expect_ident_matching("select")?;
+            return Ok(PseudoElement::Picker);
         }
         Err(arguments.new_custom_error(SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name)))
     }

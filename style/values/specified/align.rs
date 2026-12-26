@@ -375,7 +375,16 @@ impl SelfAlignment {
         let overflow_position = input
             .try_parse(parse_overflow_position)
             .unwrap_or(AlignFlags::empty());
-        let self_position = parse_self_position(input, axis)?;
+        // (csim: `anchor-center` is a value of the self-alignment properties alone)
+        let anchor_center = input.try_parse(|input| -> Result<AlignFlags, ParseError<'i>> {
+            Ok(try_match_ident_ignore_ascii_case! { input,
+                "anchor-center" if static_prefs::pref!("layout.css.anchor-positioning.enabled") => AlignFlags::ANCHOR_CENTER,
+            })
+        });
+        let self_position = match anchor_center {
+            Ok(anchor_center) => anchor_center,
+            Err(..) => parse_self_position(input, axis)?,
+        };
         Ok(SelfAlignment(overflow_position | self_position))
     }
 
@@ -384,6 +393,9 @@ impl SelfAlignment {
         list_auto_normal_stretch(f);
         list_overflow_position_keywords(f);
         list_self_position_keywords(f, axis);
+        if static_prefs::pref!("layout.css.anchor-positioning.enabled") {
+            f(&["anchor-center"]);
+        }
     }
 
     /// Performs a flip of the position, that is, for self-start we return self-end, for left
@@ -677,7 +689,6 @@ fn parse_self_position<'i, 't>(
         "self-end" => AlignFlags::SELF_END,
         "left" if axis == AxisDirection::Inline => AlignFlags::LEFT,
         "right" if axis == AxisDirection::Inline => AlignFlags::RIGHT,
-        "anchor-center" if static_prefs::pref!("layout.css.anchor-positioning.enabled") => AlignFlags::ANCHOR_CENTER,
     })
 }
 
@@ -691,10 +702,6 @@ fn list_self_position_keywords(f: KeywordsCollectFn, axis: AxisDirection) {
         "self-start",
         "self-end",
     ]);
-
-    if static_prefs::pref!("layout.css.anchor-positioning.enabled") {
-        f(&["anchor-center"]);
-    }
 
     if axis == AxisDirection::Inline {
         f(&["left", "right"]);

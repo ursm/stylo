@@ -7,7 +7,7 @@
 
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::dom::TElement;
-use crate::logical_geometry::PhysicalSide;
+use crate::logical_geometry::{PhysicalSide, WritingMode};
 use crate::properties::longhands::display::computed_value::T as Display;
 use crate::properties::longhands::float::computed_value::T as Float;
 use crate::properties::longhands::position::computed_value::T as Position;
@@ -937,10 +937,14 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
     /// NOTE(emilio): If we ever perform the interleaving dance, this could / should probably move
     /// around to the specific properties' to_computed_value implementations, but that seems
     /// overkill for now.
-    fn adjust_for_try_tactic(&mut self, tactic: &PositionTryFallbacksTryTactic) {
+    ///
+    /// (csim: `wm` is the containing block's writing mode, bug 1995256)
+    pub(crate) fn adjust_for_try_tactic(
+        &mut self,
+        tactic: &PositionTryFallbacksTryTactic,
+        wm: WritingMode,
+    ) {
         debug_assert!(!tactic.is_empty());
-        // TODO: This is supposed to use the containing block's WM (bug 1995256).
-        let wm = self.style.writing_mode;
         // TODO: Flip inset / margin / sizes percentages and anchor lookup sides as necessary.
         for tactic in tactic.iter() {
             use PositionTryFallbacksTryTacticKeyword::*;
@@ -962,17 +966,20 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
                     self.flip_insets_and_margins(/* horizontal = */ false);
                 },
                 FlipStart => {
-                    self.flip_start();
+                    self.flip_start(wm);
                 },
             }
-            self.apply_position_area_tactic(*tactic);
+            self.apply_position_area_tactic(*tactic, wm);
         }
     }
 
-    fn apply_position_area_tactic(&mut self, tactic: PositionTryFallbacksTryTacticKeyword) {
+    fn apply_position_area_tactic(
+        &mut self,
+        tactic: PositionTryFallbacksTryTacticKeyword,
+        wm: WritingMode,
+    ) {
         let pos = self.style.get_position();
         let old = pos.clone_position_area();
-        let wm = self.style.writing_mode;
         let new = old.with_tactic(wm, tactic);
         if new == old {
             return;
@@ -1030,8 +1037,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         pos.set_min_height(min_width);
     }
 
-    fn flip_start(&mut self) {
-        let wm = self.style.writing_mode;
+    fn flip_start(&mut self, wm: WritingMode) {
         let bs = wm.block_start_physical_side();
         let is = wm.inline_start_physical_side();
         let be = wm.block_end_physical_side();
@@ -1041,7 +1047,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         self.swap_insets(ie, be);
         self.swap_margins(bs, is);
         self.swap_margins(ie, be);
-        self.flip_alignment_start();
+        self.flip_alignment_start(wm);
     }
 
     fn flip_insets_and_margins(&mut self, horizontal: bool) {
@@ -1054,7 +1060,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         }
     }
 
-    fn flip_alignment_start(&mut self) {
+    fn flip_alignment_start(&mut self, wm: WritingMode) {
         let pos = self.style.get_position();
         let align = pos.clone_align_self();
         let mut justify = pos.clone_justify_self();
@@ -1066,7 +1072,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         // values.
         if matches!(justify.value(), AlignFlags::LEFT | AlignFlags::RIGHT) {
             let left = justify.value() == AlignFlags::LEFT;
-            let ltr = self.style.writing_mode.is_bidi_ltr();
+            let ltr = wm.is_bidi_ltr();
             justify = justify.with_value(if left == ltr {
                 AlignFlags::SELF_START
             } else {
@@ -1157,7 +1163,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         #[cfg(feature = "gecko")]
         self.adjust_for_marker_pseudo(author_specified_properties);
         if !try_tactic.is_empty() {
-            self.adjust_for_try_tactic(try_tactic);
+            self.adjust_for_try_tactic(try_tactic, self.style.writing_mode);
         }
         self.set_bits();
     }

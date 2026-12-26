@@ -25,11 +25,10 @@ use crate::invalidation::media_queries::{
     EffectiveMediaQueryResults, MediaListKey, ToMediaListKey,
 };
 use crate::invalidation::stylesheets::{RuleChangeKind, StylesheetInvalidationSet};
-#[cfg(feature = "gecko")]
-use crate::properties::StyleBuilder;
+use crate::logical_geometry::WritingMode;
 use crate::properties::{
     self, AnimationDeclarations, CascadeMode, ComputedValues, FirstLineReparenting, LonghandId,
-    PropertyDeclarationBlock, PropertyDeclarationId,
+    PropertyDeclarationBlock, PropertyDeclarationId, StyleBuilder,
 };
 use crate::properties_and_values::registry::{
     PropertyRegistration, ScriptRegistry as CustomPropertyScriptRegistry,
@@ -47,6 +46,7 @@ use crate::selector_map::{PrecomputedHashMap, PrecomputedHashSet, SelectorMap, S
 use crate::selector_parser::{NonTSPseudoClass, PerPseudoElementMap, PseudoElement, SelectorImpl};
 use crate::shared_lock::{Locked, SharedRwLockReadGuard, StylesheetGuards};
 use crate::sharing::{RevalidationResult, ScopeRevalidationResult};
+use crate::style_adjuster::StyleAdjuster;
 use crate::stylesheet_set::{DataValidity, DocumentStylesheetSet, SheetRebuildKind};
 use crate::stylesheet_set::{DocumentStylesheetFlusher, SheetCollectionFlusher};
 use crate::stylesheets::container_rule::ContainerCondition;
@@ -65,9 +65,7 @@ use crate::stylesheets::{
     ViewTransitionRule,
 };
 use crate::stylesheets::{CustomMediaEvaluator, CustomMediaMap};
-#[cfg(feature = "gecko")]
-use crate::values::specified::position::PositionTryFallbacksItem;
-use crate::values::specified::position::PositionTryFallbacksTryTactic;
+use crate::values::specified::position::{PositionTryFallbacksItem, PositionTryFallbacksTryTactic};
 use crate::values::{computed, AtomIdent, Parser, SourceLocation};
 use crate::AllocErr;
 use crate::ArcSlice;
@@ -1465,13 +1463,16 @@ impl Stylist {
     }
 
     /// Computes a fallback style lazily given the current and parent styles, and name.
-    #[cfg(feature = "gecko")]
+    ///
+    /// (csim: `containing_block` is the writing mode of the element's containing block, which the try tactics are
+    /// resolved against)
     pub fn resolve_position_try<E>(
         &self,
         style: &ComputedValues,
         guards: &StylesheetGuards,
         scope: CascadeLevel,
         element: E,
+        containing_block: WritingMode,
         fallback_item: &PositionTryFallbacksItem,
     ) -> Option<Arc<ComputedValues>>
     where
@@ -1529,24 +1530,38 @@ impl Stylist {
             }
             inputs
         };
-        crate::style_resolver::with_default_parent_styles(
-            element,
-            |parent_style, layout_parent_style| {
-                Some(self.cascade_style_and_visited(
-                    Some(element),
-                    pseudo.as_ref(),
-                    &inputs,
-                    guards,
-                    parent_style,
-                    layout_parent_style,
-                    FirstLineReparenting::No,
-                    &name_and_try_tactic.try_tactic,
-                    /* rule_cache = */ None,
-                    &mut RuleCacheConditions::default(),
-                    &mut TreeCountingCaches::default(),
-                ))
-            },
-        )
+        let cascade = |parent_style: Option<&ComputedValues>,
+                       layout_parent_style: Option<&ComputedValues>| {
+            self.cascade_style_and_visited(
+                Some(element),
+                pseudo.as_ref(),
+                &inputs,
+                guards,
+                parent_style,
+                layout_parent_style,
+                FirstLineReparenting::No,
+                &PositionTryFallbacksTryTactic::default(),
+                /* rule_cache = */ None,
+                &mut RuleCacheConditions::default(),
+                &mut TreeCountingCaches::default(),
+            )
+        };
+        // (csim: a pseudo-element that is no element of its own inherits from `element`)
+        let base = if style.pseudo().is_some() && element.implemented_pseudo_element().is_none() {
+            let data = element.borrow_data();
+            let originating = data.as_ref().map(|d| &**d.styles.primary());
+            cascade(originating, originating)
+        } else {
+            crate::style_resolver::with_default_parent_styles(element, cascade)
+        };
+        if name_and_try_tactic.try_tactic.is_empty() {
+            return Some(base);
+        }
+        let mut builder = StyleBuilder::for_derived_style(&self.device, Some(self), &base, None);
+        builder.rules = base.rules.clone();
+        StyleAdjuster::new(&mut builder)
+            .adjust_for_try_tactic(&name_and_try_tactic.try_tactic, containing_block);
+        Some(builder.build())
     }
 
     /// Computes a style using the given CascadeInputs.  This can be used to
@@ -1857,52 +1872,6 @@ impl Stylist {
         self.any_applicable_rule_data(element, |data| data.mapped_ids.contains(id))
     }
 
-    /// Looks up a CascadeData-dependent rule for a given element.
-    ///
-    /// NOTE(emilio): This is a best-effort thing, the right fix is a bit TBD because it involves
-    /// "recording" which tree the name came from, see [1][2].
-    ///
-    /// [1]: https://github.com/w3c/csswg-drafts/issues/1995
-    /// [2]: https://bugzil.la/1458189
-    #[inline]
-    fn lookup_element_dependent_at_rule<'a, T, F, E>(
-        &'a self,
-        element: E,
-        find_in: F,
-    ) -> Option<&'a T>
-    where
-        E: TElement + 'a,
-        F: Fn(&'a CascadeData) -> Option<&'a T>,
-    {
-        macro_rules! try_find_in {
-            ($data:expr) => {
-                if let Some(thing) = find_in(&$data) {
-                    return Some(thing);
-                }
-            };
-        }
-
-        let mut result = None;
-        let doc_rules_apply =
-            element.each_applicable_non_document_style_rule_data(|data, _host| {
-                if result.is_none() {
-                    result = find_in(data);
-                }
-            });
-
-        if result.is_some() {
-            return result;
-        }
-
-        if doc_rules_apply {
-            try_find_in!(self.cascade_data.author);
-        }
-        try_find_in!(self.cascade_data.user);
-        try_find_in!(self.cascade_data.user_agent.cascade_data);
-
-        None
-    }
-
     /// Returns the registered `@keyframes` animation for the specified name.
     ///
     /// (csim) An animation name is a tree-scoped reference (css-scoping §tree-scoped names): it is looked up in the
@@ -1958,7 +1927,6 @@ impl Stylist {
 
     /// Returns the registered `@position-try-rule` animation for the specified name.
     #[inline]
-    #[cfg(feature = "gecko")]
     fn lookup_position_try<'a, E>(
         &'a self,
         name: &Atom,

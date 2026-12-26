@@ -2052,6 +2052,39 @@ impl ScrollbarGutter {
     }
 }
 
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    MallocSizeOf,
+    Parse,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToComputedValue,
+    ToCss,
+    ToResolvedValue,
+    ToShmem,
+    ToTyped,
+)]
+#[repr(C)]
+#[css(bitflags(single = "none,block", mixed = "block-start,block-end"))]
+/// Values for margin-trim: none | block | [ block-start || block-end ]
+/// <https://drafts.csswg.org/css-box-4/#margin-trim>
+pub struct MarginTrim(u8);
+bitflags! {
+    impl MarginTrim: u8 {
+        /// `none` variant. Just for convenience if there is no flag set.
+        const NONE = 0;
+        /// `block-start` variant.
+        const BLOCK_START = 1 << 0;
+        /// `block-end` variant.
+        const BLOCK_END = 1 << 1;
+        /// `block` variant, the shortest serialization of both edges.
+        const BLOCK = Self::BLOCK_START.0 | Self::BLOCK_END.0;
+    }
+}
+
 /// A specified value for the zoom property.
 #[derive(
     Clone, Debug, MallocSizeOf, PartialEq, Parse, SpecifiedValueInfo, ToCss, ToShmem, ToTyped,

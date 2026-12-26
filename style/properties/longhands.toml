@@ -1588,6 +1588,15 @@ spec = "https://drafts.csswg.org/css-overflow-3/#propdef-overflow-block"
 servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
+[margin-trim]
+type = "MarginTrim"
+initial = "computed::MarginTrim::NONE"
+struct = "margin"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-box-4/#margin-trim"
+servo_restyle_damage = "rebuild_box"
+affects = "layout"
+
 [overflow-clip-margin]
 type = "OverflowClipMargin"
 initial = "computed::OverflowClipMargin::zero()"

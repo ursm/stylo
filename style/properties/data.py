@@ -677,6 +677,7 @@ class Longhand(Property):
                 "MozScriptSizeMultiplier",
                 "TransformBox",
                 "TextDecorationSkipInk",
+                "MarginTrim",
                 "OutlineStyle",
                 "Overflow",
                 "OverflowAnchor",

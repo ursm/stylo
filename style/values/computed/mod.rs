@@ -138,6 +138,8 @@ pub use super::specified::{BorderStyle, TextDecorationLine};
 pub use app_units::Au;
 
 pub mod align;
+#[cfg(feature = "servo")]
+pub mod anchor;
 pub mod angle;
 pub mod animation;
 pub mod background;

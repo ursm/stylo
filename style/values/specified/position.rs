@@ -463,6 +463,11 @@ impl ScopedNameList {
         });
         ALL.clone()
     }
+
+    /// Whether `name` is one of the names, or all of them are.
+    pub fn contains(&self, name: &Atom) -> bool {
+        self.0.iter().any(|n| n.0 == *name || n.0 == atom!("all"))
+    }
 }
 
 impl Parse for ScopedNameList {

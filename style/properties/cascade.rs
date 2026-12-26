@@ -991,6 +991,21 @@ impl<'a> Cascade<'a> {
     ) {
         use crate::properties::PrioritaryPropertyId::*;
         match id {
+            // (csim) An element with an appearance of its own, but not base, takes what is in it out of the base appearance it
+            // is itself in: a picker its select's, a select in another's (HTML §15.5.16).
+            #[cfg(feature = "servo")]
+            Appearance
+                if context.builder.get_box().clone__moz_default_appearance()
+                    != computed::Appearance::None
+                    && !is_base_appearance(context) =>
+            {
+                context
+                    .builder
+                    .remove_flags(ComputedValueFlags::IS_IN_APPEARANCE_BASE_SUBTREE);
+                context
+                    .included_cascade_flags
+                    .remove(RuleCascadeFlags::APPEARANCE_BASE);
+            },
             Appearance => {
                 if is_base_appearance(context) {
                     context

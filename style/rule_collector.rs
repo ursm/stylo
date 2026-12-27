@@ -164,16 +164,15 @@ where
 
     fn collect_user_agent_rules(&mut self) {
         self.collect_stylist_rules(Origin::UserAgent);
-        #[cfg(feature = "gecko")]
         self.collect_view_transition_dynamic_rules();
     }
 
-    #[cfg(feature = "gecko")]
     fn collect_view_transition_dynamic_rules(&mut self) {
+        use selectors::parser::PseudoElement;
         if !self
             .pseudo_elements
             .first()
-            .is_some_and(|p| p.is_named_view_transition())
+            .is_some_and(|p| p.is_in_pseudo_element_tree())
         {
             return;
         }

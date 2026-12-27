@@ -2345,23 +2345,19 @@ affects = ""
 type = "ViewTransitionClass"
 initial = "computed::ViewTransitionClass::none()"
 struct = "ui"
-servo_pref = "layout.unimplemented"
 animation_type = "discrete"
 gecko_pref = "dom.viewTransitions.enabled"
 spec = "https://drafts.csswg.org/css-view-transitions-2/#view-transition-class-prop"
 affects = ""
-enabled_in = "ua"
 
 [view-transition-name]
 type = "ViewTransitionName"
 initial = "computed::ViewTransitionName::none()"
 struct = "ui"
-servo_pref = "layout.unimplemented"
 animation_type = "discrete"
 gecko_pref = "dom.viewTransitions.enabled"
 spec = "https://drafts.csswg.org/css-view-transitions-1/#view-transition-name-prop"
 affects = ""
-enabled_in = "ua"
 
 [vector-effect]
 type = "VectorEffect"

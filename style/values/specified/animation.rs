@@ -727,6 +727,11 @@ impl ViewTransitionNameKeyword {
     pub fn none() -> Self {
         Self(AtomIdent::new(atom!("none")))
     }
+
+    /// (csim) The name as it is written, `none` and `match-element` among them.
+    pub fn as_atom(&self) -> &crate::Atom {
+        &self.0 .0
+    }
 }
 
 impl IsTreeScoped for ViewTransitionNameKeyword {

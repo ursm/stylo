@@ -8,13 +8,15 @@
 
 use crate::derives::*;
 use crate::error_reporting::ContextualParseError;
-use crate::parser::ParserContext;
+use crate::parser::{Parse, ParserContext};
 use crate::properties::view_transition::{DescriptorParser, Descriptors};
 use crate::shared_lock::DeepCloneWithLock;
 use crate::shared_lock::{SharedRwLock, SharedRwLockReadGuard, ToCssWithGuard};
+use crate::values::specified::animation::ViewTransitionClassList;
+use crate::values::CustomIdent;
 use cssparser::{Parser, RuleBodyParser, SourceLocation};
 use std::fmt::{self, Write};
-use style_traits::{CssStringWriter, CssWriter, ToCss};
+use style_traits::{CssStringWriter, CssWriter, ParseError, StyleParseErrorKind, ToCss};
 
 /// A view-transition rule
 #[derive(Clone, Debug, MallocSizeOf, ToShmem)]
@@ -76,7 +78,29 @@ pub enum NavigationType {
     Auto,
 }
 
-/// The `types` descriptor value: `none | <custom-ident>+`
+/// The `types` descriptor value: `none | <custom-ident>+`, no ident of which starts with `-ua-`.
 ///
-/// <https://drafts.csswg.org/css-view-transitions-2/#typedef-pt-name-selector-list>
-pub use crate::values::specified::animation::ViewTransitionClass as TransitionTypes;
+/// <https://drafts.csswg.org/css-view-transitions-2/#descdef-view-transition-types>
+#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToCss, ToShmem)]
+#[repr(transparent)]
+pub struct TransitionTypes(ViewTransitionClassList);
+
+impl TransitionTypes {
+    /// Iterates over the types.
+    pub fn iter(&self) -> impl Iterator<Item = &CustomIdent> {
+        self.0.iter()
+    }
+}
+
+impl Parse for TransitionTypes {
+    fn parse<'i, 't>(
+        context: &ParserContext,
+        input: &mut Parser<'i, 't>,
+    ) -> Result<Self, ParseError<'i>> {
+        let types = ViewTransitionClassList::parse(context, input)?;
+        if types.iter().any(|ty| ty.0.starts_with("-ua-")) {
+            return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
+        }
+        Ok(Self(types))
+    }
+}

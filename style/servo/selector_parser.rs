@@ -17,11 +17,11 @@ use crate::properties::{ComputedValues, PropertyFlags};
 use crate::selector_parser::AttrValue as SelectorAttrValue;
 use crate::selector_parser::{Direction, PseudoElementCascadeType, SelectorParser};
 use crate::str::starts_with_ignore_ascii_case;
-use crate::values::{serialize_atom_identifier, AtomIdent, AtomString};
+use crate::values::{serialize_atom_identifier, AtomIdent, AtomString, CustomIdent};
 use crate::{Atom, CaseSensitivityExt, LocalName, Namespace, Prefix};
 use cssparser::{
     match_ignore_ascii_case, serialize_identifier, CowRcStr, Parser as CssParser, SourceLocation,
-    ToCss,
+    ToCss, Token,
 };
 use dom::{DocumentState, ElementState};
 use rustc_hash::FxHashMap;
@@ -85,6 +85,14 @@ pub enum PseudoElement {
     PickerIcon,
     Picker,
 
+    // (csim) The tree of a view transition (CSS View Transitions 1 §3.2): its root and, for each name captured, a group, the
+    // pair of its images and those — each an element of the embedder's, matched by its name and its classes.
+    ViewTransition,
+    ViewTransitionGroup(Box<PtNameAndClassSelector>),
+    ViewTransitionImagePair(Box<PtNameAndClassSelector>),
+    ViewTransitionOld(Box<PtNameAndClassSelector>),
+    ViewTransitionNew(Box<PtNameAndClassSelector>),
+
     // (csim) `::highlight(<custom-ident>)` (CSS Highlight API), parsed and never styled here: a selector naming one is a
     // valid selector, as in Chrome and Firefox.
     Highlight(Atom),
@@ -96,7 +104,77 @@ pub enum PseudoElement {
 }
 
 /// The count of all pseudo-elements. (`UnknownWebkit` last: its discriminant is the count less one.)
-pub const PSEUDO_COUNT: usize = 27;
+pub const PSEUDO_COUNT: usize = 32;
+
+/// (csim) `<pt-name-and-class-selector>` (CSS View Transitions 2 §4.4), `[ '*' | <custom-ident> ]? [ '.' <custom-ident> ]*`: the
+/// name None where any is meant — and the name and the classes a pseudo-element of the tree has.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, MallocSizeOf, PartialEq, Serialize, ToShmem)]
+#[allow(missing_docs)]
+pub struct PtNameAndClassSelector {
+    pub name: Option<Atom>,
+    pub classes: Vec<Atom>,
+}
+
+impl PtNameAndClassSelector {
+    fn parse<'i, 't>(input: &mut CssParser<'i, 't>) -> Result<Box<Self>, ParseError<'i>> {
+        let named = input.try_parse(|input| {
+            if input.try_parse(|i| i.expect_delim('*')).is_ok() {
+                return Ok(None);
+            }
+            CustomIdent::parse(input, &[]).map(|name| Some(name.0))
+        });
+        if named.is_err() {
+            input.skip_whitespace();
+        }
+        // (no white space before or after a class's dot)
+        let mut classes = Vec::new();
+        while let Ok(class) = input.try_parse(|input| {
+            let location = input.current_source_location();
+            match input.next_including_whitespace()? {
+                Token::Delim('.') => (),
+                t => return Err(location.new_unexpected_token_error(t.clone())),
+            }
+            match input.next_including_whitespace()?.clone() {
+                Token::Ident(ref ident) => CustomIdent::from_ident(location, ident, &[]).map(|class| class.0),
+                t => Err(location.new_unexpected_token_error(t)),
+            }
+        }) {
+            classes.push(class);
+        }
+        match named {
+            Err(error) if classes.is_empty() => Err(error),
+            named => Ok(Box::new(Self { name: named.unwrap_or(None), classes })),
+        }
+    }
+
+    /// Whether what `other` names, a pseudo-element's own, is matched by this selector.
+    pub fn matches(&self, other: &Self) -> bool {
+        (self.name.is_none() || self.name == other.name)
+            && self.classes.iter().all(|class| other.classes.contains(class))
+    }
+
+    // The specificity of a type selector, but `*` alone's, which is none.
+    fn specificity_count(&self) -> u32 {
+        (self.name.is_some() || !self.classes.is_empty()) as u32
+    }
+}
+
+impl ToCss for PtNameAndClassSelector {
+    fn to_css<W>(&self, dest: &mut W) -> fmt::Result
+    where
+        W: fmt::Write,
+    {
+        match self.name {
+            Some(ref name) => serialize_atom_identifier(name, dest)?,
+            None => dest.write_char('*')?,
+        }
+        for class in &self.classes {
+            dest.write_char('.')?;
+            serialize_atom_identifier(class, dest)?;
+        }
+        Ok(())
+    }
+}
 
 impl ToCss for PseudoElement {
     fn to_css<W>(&self, dest: &mut W) -> fmt::Result
@@ -111,6 +189,16 @@ impl ToCss for PseudoElement {
         if let Highlight(ref name) = *self {
             dest.write_str("::highlight(")?;
             serialize_atom_identifier(name, dest)?;
+            return dest.write_char(')');
+        }
+        if let Some(named) = self.pt_name_and_classes() {
+            dest.write_str(match *self {
+                ViewTransitionGroup(..) => "::view-transition-group(",
+                ViewTransitionImagePair(..) => "::view-transition-image-pair(",
+                ViewTransitionOld(..) => "::view-transition-old(",
+                _ => "::view-transition-new(",
+            })?;
+            named.to_css(dest)?;
             return dest.write_char(')');
         }
         dest.write_str(match *self {
@@ -139,7 +227,13 @@ impl ToCss for PseudoElement {
             Checkmark => "::checkmark",
             PickerIcon => "::picker-icon",
             Picker => "::picker(select)",
-            UnknownWebkit(..) | Highlight(..) => unreachable!(),
+            ViewTransition => "::view-transition",
+            UnknownWebkit(..)
+            | Highlight(..)
+            | ViewTransitionGroup(..)
+            | ViewTransitionImagePair(..)
+            | ViewTransitionOld(..)
+            | ViewTransitionNew(..) => unreachable!(),
         })
     }
 }
@@ -170,8 +264,17 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
     }
 
     // `::picker(select):popover-open` is the open picker (HTML §15.5.16).
+    // …and `:only-child` may follow one in a pseudo-element tree (CSS View Transitions 1 §3.1).
     fn accepts_state_pseudo_classes(&self) -> bool {
-        matches!(self, Self::Picker)
+        matches!(self, Self::Picker) || self.is_in_pseudo_element_tree()
+    }
+
+    fn specificity_count(&self) -> u32 {
+        self.pt_name_and_classes().map_or(1, |named| named.specificity_count())
+    }
+
+    fn is_in_pseudo_element_tree(&self) -> bool {
+        self.pt_name_and_classes().is_some()
     }
 }
 
@@ -179,6 +282,26 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
 pub const EAGER_PSEUDO_COUNT: usize = 4;
 
 impl PseudoElement {
+    /// (csim) What a named pseudo-element of a view transition's tree is of, or selects.
+    pub fn pt_name_and_classes(&self) -> Option<&PtNameAndClassSelector> {
+        match *self {
+            Self::ViewTransitionGroup(ref named)
+            | Self::ViewTransitionImagePair(ref named)
+            | Self::ViewTransitionOld(ref named)
+            | Self::ViewTransitionNew(ref named) => Some(named),
+            _ => None,
+        }
+    }
+
+    /// (csim) Whether a selector's pseudo-element selects `other`, an element-backed one: the same, or — of a named one in a
+    /// view transition's tree — that name and those classes.
+    pub fn selects(&self, other: &Self) -> bool {
+        match (self.pt_name_and_classes(), other.pt_name_and_classes()) {
+            (Some(selector), Some(named)) => self.index() == other.index() && selector.matches(named),
+            _ => self == other,
+        }
+    }
+
     /// Gets the canonical index of this eagerly-cascaded pseudo-element.
     #[inline]
     pub fn eager_index(&self) -> usize {
@@ -325,6 +448,11 @@ impl PseudoElement {
             | PseudoElement::Checkmark
             | PseudoElement::PickerIcon
             | PseudoElement::Picker
+            | PseudoElement::ViewTransition
+            | PseudoElement::ViewTransitionGroup(..)
+            | PseudoElement::ViewTransitionImagePair(..)
+            | PseudoElement::ViewTransitionOld(..)
+            | PseudoElement::ViewTransitionNew(..)
             | PseudoElement::SliderFill
             | PseudoElement::SliderThumb
             | PseudoElement::SliderTrack
@@ -412,7 +540,12 @@ impl PseudoElement {
                     | Self::SliderThumb
                     | Self::SliderTrack
                     | Self::ServoTextControlInnerContainer
-                    | Self::ServoTextControlInnerEditor,
+                    | Self::ServoTextControlInnerEditor
+                    | Self::ViewTransition
+                    | Self::ViewTransitionGroup(..)
+                    | Self::ViewTransitionImagePair(..)
+                    | Self::ViewTransitionOld(..)
+                    | Self::ViewTransitionNew(..),
             )
     }
 }
@@ -430,6 +563,10 @@ pub struct CustomState(pub AtomIdent);
 #[allow(missing_docs)]
 pub enum NonTSPseudoClass {
     Active,
+    /// (csim) A document element whose document has a view transition active.
+    ActiveViewTransition,
+    /// …and one of the types given (CSS View Transitions 2 §3.4).
+    ActiveViewTransitionType(Box<[Atom]>),
     AnyLink,
     Autofill,
     Checked,
@@ -515,6 +652,17 @@ impl ToCss for NonTSPseudoClass {
 
         dest.write_str(match *self {
             Self::Active => ":active",
+            Self::ActiveViewTransition => ":active-view-transition",
+            Self::ActiveViewTransitionType(ref types) => {
+                dest.write_str(":active-view-transition-type(")?;
+                for (i, ty) in types.iter().enumerate() {
+                    if i > 0 {
+                        dest.write_str(", ")?;
+                    }
+                    serialize_atom_identifier(ty, dest)?;
+                }
+                return dest.write_char(')');
+            },
             Self::AnyLink => ":any-link",
             Self::Autofill => ":autofill",
             Self::Checked => ":checked",
@@ -571,6 +719,9 @@ impl NonTSPseudoClass {
     pub fn state_flag(&self) -> ElementState {
         match *self {
             Self::Active => ElementState::ACTIVE,
+            Self::ActiveViewTransition | Self::ActiveViewTransitionType(_) => {
+                ElementState::ACTIVE_VIEW_TRANSITION
+            },
             Self::AnyLink => ElementState::VISITED_OR_UNVISITED,
             Self::Autofill => ElementState::AUTOFILL,
             Self::Checked => ElementState::CHECKED,
@@ -700,6 +851,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
     ) -> Result<NonTSPseudoClass, ParseError<'i>> {
         let pseudo_class = match_ignore_ascii_case! { &name,
             "active" => NonTSPseudoClass::Active,
+            "active-view-transition" => NonTSPseudoClass::ActiveViewTransition,
             "any-link" => NonTSPseudoClass::AnyLink,
             "autofill" | "-webkit-autofill" => NonTSPseudoClass::Autofill,
             "checked" => NonTSPseudoClass::Checked,
@@ -769,6 +921,10 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
                 NonTSPseudoClass::Lang(ranges.join(",").into())
             },
             "dir" => NonTSPseudoClass::Dir(Direction::parse(parser)?),
+            "active-view-transition-type" => {
+                let types = parser.parse_comma_separated(|input| Ok(CustomIdent::parse(input, &[])?.0))?;
+                NonTSPseudoClass::ActiveViewTransitionType(types.into())
+            },
             "state" => {
                 let result = AtomIdent::from(parser.expect_ident()?.as_ref());
                 NonTSPseudoClass::CustomState(CustomState(result))
@@ -797,6 +953,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "details-content" => DetailsContent,
             "checkmark" => Checkmark,
             "picker-icon" => PickerIcon,
+            "view-transition" => ViewTransition,
             "color-swatch" => ColorSwatch,
             "placeholder" => Placeholder,
             "-servo-text-control-inner-container" => {
@@ -873,7 +1030,13 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             arguments.expect_ident_matching("select")?;
             return Ok(PseudoElement::Picker);
         }
-        Err(arguments.new_custom_error(SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name)))
+        Ok(match_ignore_ascii_case! { &name,
+            "view-transition-group" => PseudoElement::ViewTransitionGroup(PtNameAndClassSelector::parse(arguments)?),
+            "view-transition-image-pair" => PseudoElement::ViewTransitionImagePair(PtNameAndClassSelector::parse(arguments)?),
+            "view-transition-old" => PseudoElement::ViewTransitionOld(PtNameAndClassSelector::parse(arguments)?),
+            "view-transition-new" => PseudoElement::ViewTransitionNew(PtNameAndClassSelector::parse(arguments)?),
+            _ => return Err(arguments.new_custom_error(SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name))),
+        })
     }
 
     fn default_namespace(&self) -> Option<Namespace> {

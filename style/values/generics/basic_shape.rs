@@ -212,7 +212,7 @@ pub enum GenericBasicShape<Angle, Position, LengthPercentage, BasicShapeRect> {
         Ellipse<Position, LengthPercentage>,
     ),
     /// Defines a polygon with pair arguments.
-    Polygon(GenericPolygon<LengthPercentage>),
+    Polygon(#[css(field_bound)] GenericPolygon<LengthPercentage>),
     /// Defines a path() or shape().
     PathOrShape(
         #[animation(field_bound)]
@@ -358,18 +358,16 @@ pub use self::GenericShapeRadius as ShapeRadius;
     SpecifiedValueInfo,
     ToAnimatedValue,
     ToComputedValue,
-    ToCss,
     ToResolvedValue,
     ToShmem,
 )]
-#[css(comma, function = "polygon")]
 #[repr(C)]
 pub struct GenericPolygon<LengthPercentage> {
     /// The filling rule for a polygon.
-    #[css(skip_if = "is_default")]
     pub fill: FillRule,
+    /// The radius its vertices are rounded by: a non-negative length, no percentage.
+    pub round: LengthPercentage,
     /// A collection of (x, y) coordinates to draw the polygon.
-    #[css(iterable)]
     pub coordinates: crate::OwnedSlice<PolygonCoord<LengthPercentage>>,
 }
 
@@ -601,6 +599,7 @@ where
             lists::by_computed_value::animate(&self.coordinates, &other.coordinates, procedure)?;
         Ok(Polygon {
             fill: self.fill,
+            round: self.round.animate(&other.round, procedure)?,
             coordinates,
         })
     }
@@ -614,7 +613,36 @@ where
         if self.fill != other.fill {
             return Err(());
         }
-        lists::by_computed_value::squared_distance(&self.coordinates, &other.coordinates)
+        let coordinates =
+            lists::by_computed_value::squared_distance(&self.coordinates, &other.coordinates)?;
+        Ok(coordinates + self.round.compute_squared_distance(&other.round)?)
+    }
+}
+
+impl<L> ToCss for Polygon<L>
+where
+    L: ToCss + Zero,
+{
+    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+    where
+        W: Write,
+    {
+        let (filled, rounded) = (!is_default(&self.fill), !self.round.is_zero());
+        dest.write_str("polygon(")?;
+        if filled {
+            self.fill.to_css(dest)?;
+        }
+        if rounded {
+            dest.write_str(if filled { " round " } else { "round " })?;
+            self.round.to_css(dest)?;
+        }
+        for (i, coordinate) in self.coordinates.iter().enumerate() {
+            if i != 0 || filled || rounded {
+                dest.write_str(", ")?;
+            }
+            coordinate.to_css(dest)?;
+        }
+        dest.write_char(')')
     }
 }
 

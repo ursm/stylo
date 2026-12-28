@@ -24,7 +24,7 @@ use crate::values::specified::length::LengthPercentageOrAuto;
 use crate::values::specified::position::Position;
 use crate::values::specified::url::SpecifiedUrl;
 use crate::values::specified::{
-    LengthPercentage, NoCalcPercentage, NonNegativeLengthPercentage, SVGPathData,
+    LengthPercentage, NoCalcPercentage, NonNegativeLength, NonNegativeLengthPercentage, SVGPathData,
 };
 use crate::values::CSSFloat;
 use crate::Zero;
@@ -126,8 +126,7 @@ pub enum BasicShapeRect {
     Rect(ShapeRectFunction),
 }
 
-/// For filled shapes, we use fill-rule, and store it for path() and polygon().
-/// For outline shapes, we should ignore fill-rule.
+/// The `<fill-rule>` of a path() is for filled shapes alone.
 ///
 /// https://github.com/w3c/fxtf-drafts/issues/512
 /// https://github.com/w3c/csswg-drafts/issues/7390
@@ -145,7 +144,7 @@ bitflags! {
     /// Different properties may use different subsets of <basic-shape>:
     /// e.g.
     /// clip-path: all basic shapes.
-    /// motion-path: all basic shapes (but ignore fill-rule).
+    /// motion-path: all basic shapes (but a path() has no fill-rule).
     /// shape-outside: inset(), circle(), ellipse(), polygon().
     ///
     /// Also there are some properties we don't support for now:
@@ -327,7 +326,7 @@ impl BasicShape {
                         .map(BasicShape::Ellipse)
                 },
                 "polygon" if flags.contains(AllowedBasicShapes::POLYGON) => {
-                    Polygon::parse_function_arguments(context, i, shape_type)
+                    Polygon::parse_function_arguments(context, i)
                         .map(BasicShape::Polygon)
                 },
                 "path" if flags.contains(AllowedBasicShapes::PATH) => {
@@ -339,7 +338,7 @@ impl BasicShape {
                     if flags.contains(AllowedBasicShapes::SHAPE)
                         && static_prefs::pref!("layout.css.basic-shape-shape.enabled") =>
                 {
-                    generic::Shape::parse_function_arguments(context, i, shape_type)
+                    generic::Shape::parse_function_arguments(context, i)
                         .map(PathOrShapeFunction::Shape)
                         .map(BasicShape::PathOrShape)
                 },
@@ -465,35 +464,8 @@ impl Ellipse {
     }
 }
 
-fn parse_fill_rule<'i, 't>(
-    input: &mut Parser<'i, 't>,
-    shape_type: ShapeType,
-    expect_comma: bool,
-) -> FillRule {
-    match shape_type {
-        // Per [1] and [2], we ignore `<fill-rule>` for outline shapes, so always use a default
-        // value.
-        // [1] https://github.com/w3c/csswg-drafts/issues/3468
-        // [2] https://github.com/w3c/csswg-drafts/issues/7390
-        //
-        // Also, per [3] and [4], we would like the ignore `<file-rule>` from outline shapes, e.g.
-        // offset-path, which means we don't parse it when setting `ShapeType::Outline`.
-        // This should be web compatible because the shipped "offset-path:path()" doesn't have
-        // `<fill-rule>` and "offset-path:polygon()" is a new feature and still behind the
-        // preference.
-        // [3] https://github.com/w3c/fxtf-drafts/issues/512#issuecomment-1545393321
-        // [4] https://github.com/w3c/fxtf-drafts/issues/512#issuecomment-1555330929
-        ShapeType::Outline => Default::default(),
-        ShapeType::Filled => input
-            .try_parse(|i| -> Result<_, ParseError> {
-                let fill = FillRule::parse(i)?;
-                if expect_comma {
-                    i.expect_comma()?;
-                }
-                Ok(fill)
-            })
-            .unwrap_or_default(),
-    }
+fn parse_fill_rule<'i, 't>(input: &mut Parser<'i, 't>) -> FillRule {
+    input.try_parse(FillRule::parse).unwrap_or_default()
 }
 
 impl Parse for Polygon {
@@ -502,7 +474,7 @@ impl Parse for Polygon {
         input: &mut Parser<'i, 't>,
     ) -> Result<Self, ParseError<'i>> {
         input.expect_function_matching("polygon")?;
-        input.parse_nested_block(|i| Self::parse_function_arguments(context, i, ShapeType::Filled))
+        input.parse_nested_block(|i| Self::parse_function_arguments(context, i))
     }
 }
 
@@ -511,9 +483,21 @@ impl Polygon {
     fn parse_function_arguments<'i, 't>(
         context: &ParserContext,
         input: &mut Parser<'i, 't>,
-        shape_type: ShapeType,
     ) -> Result<Self, ParseError<'i>> {
-        let fill = parse_fill_rule(input, shape_type, true /* has comma */);
+        // [ <'fill-rule'>? [ round <length [0,∞]> ]? , ]?
+        let start = input.position();
+        let fill = parse_fill_rule(input);
+        let round = if input
+            .try_parse(|i| i.expect_ident_matching("round"))
+            .is_ok()
+        {
+            NonNegativeLength::parse(context, input)?.0.into()
+        } else {
+            LengthPercentage::zero()
+        };
+        if input.position() != start {
+            input.expect_comma()?;
+        }
         let coordinates = input
             .parse_comma_separated(|i| {
                 Ok(PolygonCoord(
@@ -523,7 +507,11 @@ impl Polygon {
             })?
             .into();
 
-        Ok(Polygon { fill, coordinates })
+        Ok(Polygon {
+            fill,
+            round,
+            coordinates,
+        })
     }
 }
 
@@ -535,7 +523,19 @@ impl Path {
     ) -> Result<Self, ParseError<'i>> {
         use crate::values::specified::svg_path::AllowEmpty;
 
-        let fill = parse_fill_rule(input, shape_type, true /* has comma */);
+        // Of an outline, a path() has no `<fill-rule>`, though a polygon() and a shape() do (as in Chrome and in WPT's
+        // css/motion/parsing).
+        // https://github.com/w3c/fxtf-drafts/issues/512
+        let fill = match shape_type {
+            ShapeType::Outline => Default::default(),
+            ShapeType::Filled => input
+                .try_parse(|i| -> Result<_, ParseError> {
+                    let fill = FillRule::parse(i)?;
+                    i.expect_comma()?;
+                    Ok(fill)
+                })
+                .unwrap_or_default(),
+        };
         let path = SVGPathData::parse(input, AllowEmpty::No)?;
         Ok(Path { fill, path })
     }
@@ -705,9 +705,8 @@ impl generic::Shape<Angle, Position, LengthPercentage> {
     fn parse_function_arguments<'i, 't>(
         context: &ParserContext,
         input: &mut Parser<'i, 't>,
-        shape_type: ShapeType,
     ) -> Result<Self, ParseError<'i>> {
-        let fill = parse_fill_rule(input, shape_type, false /* no following comma */);
+        let fill = parse_fill_rule(input);
 
         let mut first = true;
         let commands = input.parse_comma_separated(|i| {

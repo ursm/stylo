@@ -85,6 +85,10 @@ pub enum PseudoElement {
     PickerIcon,
     Picker,
 
+    // (csim) `::-webkit-inner-spin-button`, the spinner of a number field, which pages have none of by its `appearance` or its
+    // `display`: Chrome's, computed on request as `::picker-icon` is.
+    InnerSpinButton,
+
     // (csim) The tree of a view transition (CSS View Transitions 1 §3.2): its root and, for each name captured, a group, the
     // pair of its images and those — each an element of the embedder's, matched by its name and its classes.
     ViewTransition,
@@ -104,7 +108,7 @@ pub enum PseudoElement {
 }
 
 /// The count of all pseudo-elements. (`UnknownWebkit` last: its discriminant is the count less one.)
-pub const PSEUDO_COUNT: usize = 32;
+pub const PSEUDO_COUNT: usize = 33;
 
 /// (csim) `<pt-name-and-class-selector>` (CSS View Transitions 2 §4.4), `[ '*' | <custom-ident> ]? [ '.' <custom-ident> ]*`: the
 /// name None where any is meant — and the name and the classes a pseudo-element of the tree has.
@@ -226,6 +230,7 @@ impl ToCss for PseudoElement {
             ServoTableWrapper => "::-servo-table-wrapper",
             Checkmark => "::checkmark",
             PickerIcon => "::picker-icon",
+            InnerSpinButton => "::-webkit-inner-spin-button",
             Picker => "::picker(select)",
             ViewTransition => "::view-transition",
             UnknownWebkit(..)
@@ -320,7 +325,7 @@ impl PseudoElement {
 
     /// An array of `None`, one per pseudo-element.
     pub fn pseudo_none_array<T>() -> [Option<T>; PSEUDO_COUNT] {
-        Default::default()
+        std::array::from_fn(|_| None)
     }
 
     /// Creates a pseudo-element from an eager index.
@@ -447,6 +452,7 @@ impl PseudoElement {
             | PseudoElement::DetailsContent
             | PseudoElement::Checkmark
             | PseudoElement::PickerIcon
+            | PseudoElement::InnerSpinButton
             | PseudoElement::Picker
             | PseudoElement::ViewTransition
             | PseudoElement::ViewTransitionGroup(..)
@@ -953,6 +959,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "details-content" => DetailsContent,
             "checkmark" => Checkmark,
             "picker-icon" => PickerIcon,
+            "-webkit-inner-spin-button" => InnerSpinButton,
             "view-transition" => ViewTransition,
             "color-swatch" => ColorSwatch,
             "placeholder" => Placeholder,

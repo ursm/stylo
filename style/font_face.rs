@@ -88,6 +88,17 @@ pub enum FontFaceSourceFormatKeyword {
     Unknown,
 }
 
+#[cfg(feature = "servo")]
+impl FontFaceSourceFormatKeyword {
+    /// (csim) Whether it is a container the embedder reads.
+    pub fn is_supported(&self) -> bool {
+        match self {
+            Self::Collection | Self::Opentype | Self::Truetype | Self::Woff | Self::Woff2 => true,
+            Self::EmbeddedOpentype | Self::Svg | Self::None | Self::Unknown => false,
+        }
+    }
+}
+
 /// Flags for the @font-face tech() function, indicating font technologies
 /// required by the resource.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize, ToShmem)]
@@ -136,6 +147,23 @@ impl FontFaceSourceTechFlags {
             "palettes" => Self::PALETTES,
             "incremental" => Self::INCREMENTAL,
         })
+    }
+}
+
+#[cfg(feature = "servo")]
+impl FontFaceSourceTechFlags {
+    /// (csim) The technologies both Chrome 159 and Firefox 162 have; each has two more (`color-sbix` and `color-cbdt`,
+    /// `color-svg` and `features-graphite`).
+    const SUPPORTED: Self = Self::FEATURES_OPENTYPE
+        .union(Self::FEATURES_AAT)
+        .union(Self::COLOR_COLRV0)
+        .union(Self::COLOR_COLRV1)
+        .union(Self::VARIATIONS)
+        .union(Self::PALETTES);
+
+    /// (csim) Whether every one of them is supported.
+    pub fn is_supported(&self) -> bool {
+        Self::SUPPORTED.contains(*self)
     }
 }
 
@@ -244,6 +272,22 @@ pub enum FontFaceSourceFormat {
     String(String),
 }
 
+#[cfg(feature = "servo")]
+impl FontFaceSourceFormat {
+    /// (csim) Whether it names a container the embedder reads: a string as its keyword, or as one of the older
+    /// `woff2-variations` kind, which asks for `variations` too.
+    pub fn is_supported(&self) -> bool {
+        match self {
+            Self::Keyword(kw) => kw.is_supported(),
+            Self::String(name) => cssparser::match_ignore_ascii_case! { name,
+                "collection" | "opentype" | "truetype" | "woff" | "woff2" |
+                "opentype-variations" | "truetype-variations" | "woff-variations" | "woff2-variations" => true,
+                _ => false,
+            },
+        }
+    }
+}
+
 /// A `UrlSource` represents a font-face source that has been specified with a
 /// `url()` function.
 ///
@@ -257,6 +301,15 @@ pub struct UrlSource {
     pub format_hint: Option<FontFaceSourceFormat>,
     /// The font technology flags specified with the `tech()` function, if any.
     pub tech_flags: FontFaceSourceTechFlags,
+}
+
+#[cfg(feature = "servo")]
+impl UrlSource {
+    /// (csim) Whether its `format()` and its `tech()`, where it has them, are supported: a source of another is
+    /// passed over (css-fonts-4 §4.3.1).
+    pub fn is_supported(&self) -> bool {
+        self.format_hint.as_ref().map_or(true, FontFaceSourceFormat::is_supported) && self.tech_flags.is_supported()
+    }
 }
 
 impl ToCss for UrlSource {

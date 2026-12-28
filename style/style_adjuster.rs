@@ -654,7 +654,6 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
             .set_text_align(TextAlign::Start)
     }
 
-    #[cfg(feature = "gecko")]
     fn should_suppress_linebreak<E>(&self, element: Option<E>) -> bool
     where
         E: TElement,
@@ -702,8 +701,9 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
     /// * propagate the line break suppression flag,
     /// * inlinify block descendants,
     /// * suppress border and padding for ruby level containers,
-    /// * correct unicode-bidi.
-    #[cfg(feature = "gecko")]
+    /// * correct unicode-bidi,
+    /// * and (csim) set an inter-character annotation upright, `ruby-position` being Gecko's of
+    ///   interlinear ones alone.
     fn adjust_for_ruby<E>(&mut self, element: Option<E>)
     where
         E: TElement,
@@ -729,7 +729,12 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         // This is actually not part of the spec. It is currently unspecified
         // how border and padding should be handled for ruby level container,
         // and suppressing them here make it easier for layout to handle.
-        if self_display.is_ruby_level_container() {
+        // (csim: a <button> is laid out by HTML's button layout whatever its display, so it keeps
+        // its own.)
+        let keeps_its_own = element.map_or(false, |e| {
+            e.is_html_element() && e.local_name() == &*local_name!("button")
+        });
+        if self_display.is_ruby_level_container() && !keeps_its_own {
             self.style.reset_border_struct();
             self.style.reset_padding_struct();
         }
@@ -744,6 +749,22 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
             };
             if let Some(new_value) = new_value {
                 self.style.mutate_text().set_unicode_bidi(new_value);
+            }
+        }
+        #[cfg(feature = "servo")]
+        {
+            use crate::computed_values::writing_mode::T as WritingMode;
+            use crate::values::computed::RubyPosition;
+            if self_display == Display::RubyText
+                && self.style.get_inherited_text().clone_ruby_position()
+                    == RubyPosition::InterCharacter
+                && self.style.get_inherited_box().clone_writing_mode() == WritingMode::HorizontalTb
+            {
+                self.style
+                    .mutate_inherited_box()
+                    .set_writing_mode(WritingMode::VerticalRl);
+                self.style.writing_mode =
+                    crate::logical_geometry::WritingMode::new(self.style.get_inherited_box());
             }
         }
     }
@@ -1156,7 +1177,6 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         }
         self.adjust_for_table_text_align();
         self.adjust_for_writing_mode(layout_parent_style);
-        #[cfg(feature = "gecko")]
         self.adjust_for_ruby(element);
         self.adjust_for_appearance(element);
         #[cfg(feature = "gecko")]

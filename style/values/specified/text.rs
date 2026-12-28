@@ -1226,6 +1226,9 @@ pub enum RubyPosition {
     AlternateUnder,
     Over,
     Under,
+    /// (csim) To the right of the base in a horizontal writing mode, which Gecko does not have.
+    #[cfg(feature = "servo")]
+    InterCharacter,
 }
 
 impl Parse for RubyPosition {
@@ -1233,6 +1236,13 @@ impl Parse for RubyPosition {
         _context: &ParserContext,
         input: &mut Parser<'i, 't>,
     ) -> Result<RubyPosition, ParseError<'i>> {
+        #[cfg(feature = "servo")]
+        if input
+            .try_parse(|i| i.expect_ident_matching("inter-character"))
+            .is_ok()
+        {
+            return Ok(RubyPosition::InterCharacter);
+        }
         // Parse alternate before
         let alternate = input
             .try_parse(|i| i.expect_ident_matching("alternate"))
@@ -1270,14 +1280,44 @@ impl ToCss for RubyPosition {
             RubyPosition::AlternateUnder => "alternate under",
             RubyPosition::Over => "over",
             RubyPosition::Under => "under",
+            #[cfg(feature = "servo")]
+            RubyPosition::InterCharacter => "inter-character",
         })
     }
 }
 
 impl SpecifiedValueInfo for RubyPosition {
     fn collect_completion_keywords(f: KeywordsCollectFn) {
-        f(&["alternate", "over", "under"])
+        f(&["alternate", "over", "under"]);
+        #[cfg(feature = "servo")]
+        f(&["inter-character"])
     }
+}
+
+/// (csim) Specified value for the ruby-overhang property, which Gecko does not have.
+///
+/// https://drafts.csswg.org/css-ruby/#ruby-overhang-property
+#[cfg(feature = "servo")]
+#[allow(missing_docs)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    MallocSizeOf,
+    Parse,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToComputedValue,
+    ToCss,
+    ToResolvedValue,
+    ToShmem,
+    ToTyped,
+)]
+pub enum RubyOverhang {
+    Auto,
+    #[parse(aliases = "none")]
+    Spaces,
 }
 
 /// Specified value for the text-autospace property

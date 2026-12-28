@@ -24,6 +24,8 @@ use std::fmt::{self, Write};
 use style_traits::{CssString, CssWriter, ToCss};
 use thin_vec::ThinVec;
 
+#[cfg(feature = "servo")]
+pub use crate::values::specified::text::RubyOverhang;
 pub use crate::values::specified::text::{
     HyphenateCharacter, LineBreak, MozControlCharacterVisibility, OverflowWrap, RubyPosition,
     HangingPunctuation, TextAlignLast, TextAutospace, TextBoxEdge, TextBoxTrim, TextDecorationLine,

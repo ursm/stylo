@@ -1189,10 +1189,12 @@ def _remove_common_first_line_and_first_letter_properties(props, engine):
         props.remove("hyphens")
         props.remove("line-break")
         props.remove("text-align-last")
-        props.remove("text-emphasis-position")
-        props.remove("text-emphasis-style")
-        props.remove("text-emphasis-color")
         props.remove("text-wrap-style")
+
+    # (csim) Chrome's too.
+    props.remove("text-emphasis-position")
+    props.remove("text-emphasis-style")
+    props.remove("text-emphasis-color")
 
     props.remove("overflow-wrap")
     props.remove("text-align")

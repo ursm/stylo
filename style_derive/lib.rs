@@ -40,7 +40,7 @@ pub fn derive_compute_squared_distance(stream: TokenStream) -> TokenStream {
     compute_squared_distance::derive(input).into()
 }
 
-#[proc_macro_derive(ToAnimatedValue)]
+#[proc_macro_derive(ToAnimatedValue, attributes(animation))]
 pub fn derive_to_animated_value(stream: TokenStream) -> TokenStream {
     let input = syn::parse(stream).unwrap();
     to_animated_value::derive(input).into()

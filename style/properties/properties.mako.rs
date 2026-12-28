@@ -1734,11 +1734,12 @@ impl ComputedValues {
         }
     }
 
-    /// Returns the computed value of the given longhand as a
+    /// Returns the computed or resolved value of the given longhand as a
     /// [`TypedValueList`], if supported.
-    pub fn property_value_to_typed_value_list(
+    pub fn computed_or_resolved_typed_value_list(
         &self,
         property_id: LonghandId,
+        context: Option<&mut resolved::Context>,
     ) -> Option<TypedValueList> {
         let property_id = property_id.to_physical(self.writing_mode);
         match property_id {
@@ -1753,7 +1754,12 @@ impl ComputedValues {
                     % endfor
                     _ => unsafe { debug_unreachable!() },
                 };
-                value.to_typed_value_list()
+                if let Some(c) = context {
+                    c.current_longhand = Some(property_id);
+                    value.to_resolved_value(c).to_typed_value_list()
+                } else {
+                    value.to_typed_value_list()
+                }
             }
             % endfor
         }

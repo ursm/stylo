@@ -17,6 +17,9 @@ use crate::values::specified::angle::Angle as SpecifiedAngle;
 use crate::values::specified::length::Length as SpecifiedLength;
 use crate::values::specified::length::LengthPercentage as SpecifiedLengthPercentage;
 use crate::values::specified::number::Number as SpecifiedNumber;
+use crate::values::animated::{Context as AnimatedContext, ToAnimatedValue};
+use crate::values::computed::ToComputedValue;
+use crate::values::resolved::{Context as ResolvedContext, ToResolvedValue};
 use crate::values::{computed, CSSFloat};
 use crate::{One, Zero, ZeroNoPercent};
 use euclid::default::{Rect, Transform3D};
@@ -36,10 +39,7 @@ use thin_vec::ThinVec;
     PartialEq,
     Serialize,
     SpecifiedValueInfo,
-    ToAnimatedValue,
-    ToComputedValue,
     ToCss,
-    ToResolvedValue,
     ToShmem,
 )]
 #[css(comma, function = "matrix")]
@@ -66,10 +66,7 @@ pub use self::GenericMatrix as Matrix;
     PartialEq,
     Serialize,
     SpecifiedValueInfo,
-    ToAnimatedValue,
-    ToComputedValue,
     ToCss,
-    ToResolvedValue,
     ToShmem,
 )]
 #[css(comma, function = "matrix3d")]
@@ -82,6 +79,108 @@ pub struct GenericMatrix3D<T> {
 }
 
 pub use self::GenericMatrix3D as Matrix3D;
+
+/// A matrix whose entries may be mapped: those that are lengths, those that are the inverse of one (the perspective a
+/// `matrix3d()` has) and the ones without a dimension.
+trait MapMatrix<T>: Sized {
+    type Output<U>;
+    fn map<U>(
+        &self,
+        number: impl Fn(&T) -> U,
+        length: impl Fn(&T) -> U,
+        per_length: impl Fn(&T) -> U,
+    ) -> Self::Output<U>;
+}
+
+impl<T> MapMatrix<T> for GenericMatrix<T> {
+    type Output<U> = GenericMatrix<U>;
+
+    fn map<U>(
+        &self,
+        number: impl Fn(&T) -> U,
+        length: impl Fn(&T) -> U,
+        _: impl Fn(&T) -> U,
+    ) -> GenericMatrix<U> {
+        GenericMatrix {
+            a: number(&self.a),
+            b: number(&self.b),
+            c: number(&self.c),
+            d: number(&self.d),
+            e: length(&self.e),
+            f: length(&self.f),
+        }
+    }
+}
+
+#[cfg_attr(rustfmt, rustfmt_skip)]
+impl<T> MapMatrix<T> for GenericMatrix3D<T> {
+    type Output<U> = GenericMatrix3D<U>;
+
+    fn map<U>(
+        &self,
+        number: impl Fn(&T) -> U,
+        length: impl Fn(&T) -> U,
+        per_length: impl Fn(&T) -> U,
+    ) -> GenericMatrix3D<U> {
+        GenericMatrix3D {
+            m11: number(&self.m11), m12: number(&self.m12), m13: number(&self.m13), m14: per_length(&self.m14),
+            m21: number(&self.m21), m22: number(&self.m22), m23: number(&self.m23), m24: per_length(&self.m24),
+            m31: number(&self.m31), m32: number(&self.m32), m33: number(&self.m33), m34: per_length(&self.m34),
+            m41: length(&self.m41), m42: length(&self.m42), m43: length(&self.m43), m44: number(&self.m44),
+        }
+    }
+}
+
+/// The numbers of a `matrix()` and a `matrix3d()` that stand for lengths are zoomed as a length is: the matrix is the one
+/// that does under the zoom what the specified one does without it.
+macro_rules! impl_zoomed_matrix {
+    ($matrix:ident) => {
+        impl<T: ToComputedValue<ComputedValue = CSSFloat>> ToComputedValue for $matrix<T> {
+            type ComputedValue = $matrix<CSSFloat>;
+
+            fn to_computed_value(&self, context: &computed::Context) -> Self::ComputedValue {
+                let zoom = context.builder.effective_zoom;
+                let number = |n: &T| n.to_computed_value(context);
+                self.map(number, |n| zoom.zoom(number(n)), |n| zoom.unzoom(number(n)))
+            }
+
+            fn from_computed_value(computed: &Self::ComputedValue) -> Self {
+                computed.map(T::from_computed_value, T::from_computed_value, T::from_computed_value)
+            }
+        }
+
+        impl ToResolvedValue for $matrix<CSSFloat> {
+            type ResolvedValue = Self;
+
+            fn to_resolved_value(self, context: &ResolvedContext) -> Self {
+                let zoom = context.style.effective_zoom;
+                self.map(|n| *n, |n| zoom.unzoom(*n), |n| zoom.zoom(*n))
+            }
+
+            #[inline]
+            fn from_resolved_value(value: Self) -> Self {
+                value
+            }
+        }
+
+        impl ToAnimatedValue for $matrix<CSSFloat> {
+            type AnimatedValue = Self;
+
+            fn to_animated_value(self, context: &AnimatedContext) -> Self {
+                let zoom = context.style.effective_zoom;
+                self.map(|n| *n, |n| zoom.unzoom(*n), |n| zoom.zoom(*n))
+            }
+
+            #[inline]
+            fn from_animated_value(value: Self) -> Self {
+                value
+            }
+        }
+    };
+}
+
+impl_zoomed_matrix!(GenericMatrix);
+impl_zoomed_matrix!(GenericMatrix3D);
 
 #[cfg_attr(rustfmt, rustfmt_skip)]
 impl<T: ToFloat> TryFrom<Matrix<T>> for Transform3D<f64> {
@@ -219,9 +318,19 @@ where
     Number: PartialEq,
 {
     /// Represents a 2D 2x3 matrix.
-    Matrix(GenericMatrix<Number>),
+    Matrix(
+        #[animation(field_bound)]
+        #[compute(field_bound)]
+        #[resolve(field_bound)]
+        GenericMatrix<Number>,
+    ),
     /// Represents a 3D 4x4 matrix.
-    Matrix3D(GenericMatrix3D<Number>),
+    Matrix3D(
+        #[animation(field_bound)]
+        #[compute(field_bound)]
+        #[resolve(field_bound)]
+        GenericMatrix3D<Number>,
+    ),
     /// A 2D skew.
     ///
     /// If the second angle is not provided it is assumed zero.

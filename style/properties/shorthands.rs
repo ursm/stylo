@@ -2574,11 +2574,11 @@ pub mod font {
 
     use super::*;
     #[cfg(feature = "gecko")]
-    use crate::properties::longhands::{font_size_adjust, font_variant_emoji};
+    use crate::properties::longhands::font_variant_emoji;
     use crate::properties::longhands::{
         font_family, font_feature_settings, font_kerning, font_language_override, font_optical_sizing,
-        font_size, font_stretch, font_style, font_variant_alternates, font_variant_caps,
-        font_variant_east_asian, font_variant_ligatures, font_variant_numeric,
+        font_size, font_size_adjust, font_stretch, font_style, font_variant_alternates,
+        font_variant_caps, font_variant_east_asian, font_variant_ligatures, font_variant_numeric,
         font_variant_position, font_variation_settings, font_weight,
     };
     use crate::values::specified::font::{
@@ -2605,7 +2605,6 @@ pub mod font {
                 line_height: LineHeight::normal(),
                 font_kerning: font_kerning::get_initial_specified_value(),
                 font_language_override: font_language_override::get_initial_specified_value(),
-                #[cfg(feature = "gecko")]
                 font_size_adjust: font_size_adjust::get_initial_specified_value(),
                 font_variant_alternates: font_variant_alternates::get_initial_specified_value(),
                 font_variant_east_asian: font_variant_east_asian::get_initial_specified_value(),
@@ -2681,7 +2680,6 @@ pub mod font {
             font_variation_settings: font_variation_settings::get_initial_specified_value(),
             font_kerning: font_kerning::get_initial_specified_value(),
             font_language_override: font_language_override::get_initial_specified_value(),
-            #[cfg(feature = "gecko")]
             font_size_adjust: font_size_adjust::get_initial_specified_value(),
             font_variant_alternates: font_variant_alternates::get_initial_specified_value(),
             font_variant_east_asian: font_variant_east_asian::get_initial_specified_value(),
@@ -2710,6 +2708,11 @@ pub mod font {
                     return Ok(());
                 }
             }
+            if let Some(v) = self.font_size_adjust {
+                if v != &font_size_adjust::get_initial_specified_value() {
+                    return Ok(());
+                }
+            }
             if let Some(v) = self.font_variation_settings {
                 if v != &font_variation_settings::get_initial_specified_value() {
                     return Ok(());
@@ -2727,10 +2730,6 @@ pub mod font {
             }
             if self.font_language_override != &font_language_override::get_initial_specified_value()
             {
-                return Ok(());
-            }
-            #[cfg(feature = "gecko")]
-            if self.font_size_adjust != &font_size_adjust::get_initial_specified_value() {
                 return Ok(());
             }
             if self.font_variant_alternates

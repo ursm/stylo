@@ -493,9 +493,9 @@ sub_properties = [
   "font-kerning",
   "font-feature-settings",
   "font-language-override",
+  "font-size-adjust",
 ]
 extra_gecko_sub_properties = [
-  "font-size-adjust",
   "font-variant-emoji",
 ]
 spec = "https://drafts.csswg.org/css-fonts-3/#propdef-font"

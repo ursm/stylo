@@ -888,6 +888,11 @@ impl ToComputedValue for specified::FontSizeAdjust {
             } else {
                 FontMetricsOrientation::Horizontal
             };
+            // The metrics are those of the font itself, not of what an inherited font-size-adjust
+            // makes of it.
+            #[cfg(feature = "servo")]
+            let metrics = context.query_unadjusted_font_metrics(orient, flags);
+            #[cfg(feature = "gecko")]
             let metrics = context.query_font_metrics(FontBaseSize::CurrentStyle, orient, flags);
             let font_size = context.style().get_font().clone_font_size().used_size.0;
             (metrics, font_size)

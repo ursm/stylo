@@ -51,6 +51,8 @@ PRIORITARY_PROPERTIES = set(
         "font-stretch",
         "font-style",
         "font-family",
+        "font-variation-settings",
+        "font-optical-sizing",
         # color-scheme affects how system colors and light-dark() resolve.
         "color-scheme",
         # forced-color-adjust affects whether colors are adjusted.
@@ -108,10 +110,23 @@ PRIORITARY_PROPERTY_DEPENDENCIES = {
     ],
     # Various font properties affect primary font selection, which affect all other
     # lengths (other than font-size) via font-relative units.
-    "font-size-adjust": ["appearance"],
     "font-weight": ["appearance"],
     "font-stretch": ["appearance"],
     "font-style": ["appearance"],
+    "font-variation-settings": ["appearance"],
+    "font-optical-sizing": ["appearance"],
+    # ... of which `from-font` asks the metrics of its own.
+    "font-size-adjust": [
+        "font-family",
+        "font-size",
+        "font-weight",
+        "font-stretch",
+        "font-style",
+        "font-variation-settings",
+        "font-optical-sizing",
+        "writing-mode",
+        "text-orientation",
+    ],
     # Writing-mode properties affect logical -> physical property conversions, but also
     # font metrics.
     "direction": [],

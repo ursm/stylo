@@ -432,6 +432,32 @@ impl<'a> Context<'a> {
         &self,
         base_size: FontBaseSize,
         orientation: FontMetricsOrientation,
+        flags: QueryFontMetricsFlags,
+    ) -> FontMetrics {
+        let font = match base_size {
+            FontBaseSize::CurrentStyle => self.style().get_font(),
+            FontBaseSize::InheritedStyle => self.style().get_parent_font(),
+        };
+        self.query_metrics_of_font(font, base_size, orientation, flags)
+    }
+
+    /// (csim) Queries the metrics of the font being computed as it is without `font-size-adjust`.
+    #[cfg(feature = "servo")]
+    pub fn query_unadjusted_font_metrics(
+        &self,
+        orientation: FontMetricsOrientation,
+        flags: QueryFontMetricsFlags,
+    ) -> FontMetrics {
+        let mut font = self.style().get_font().clone();
+        font.font_size_adjust = FontSizeAdjust::None;
+        self.query_metrics_of_font(&font, FontBaseSize::CurrentStyle, orientation, flags)
+    }
+
+    fn query_metrics_of_font(
+        &self,
+        font: &crate::properties::style_structs::Font,
+        base_size: FontBaseSize,
+        orientation: FontMetricsOrientation,
         mut flags: QueryFontMetricsFlags,
     ) -> FontMetrics {
         if self.for_non_inherited_property {
@@ -444,12 +470,10 @@ impl<'a> Context<'a> {
         let size = base_size.resolve(self).used_size();
         let style = self.style();
 
-        let (wm, font) = match base_size {
-            FontBaseSize::CurrentStyle => (style.writing_mode, style.get_font()),
+        let wm = match base_size {
+            FontBaseSize::CurrentStyle => style.writing_mode,
             // This is only used for font-size computation.
-            FontBaseSize::InheritedStyle => {
-                (*style.inherited_writing_mode(), style.get_parent_font())
-            },
+            FontBaseSize::InheritedStyle => *style.inherited_writing_mode(),
         };
 
         let vertical = match orientation {

@@ -42,7 +42,7 @@ macro_rules! system_font_methods {
             }
             #[cfg(feature = "servo")]
             {
-                unreachable!()
+                SystemFont::$field()
             }
         }
     };
@@ -70,7 +70,6 @@ macro_rules! system_font_methods {
     Clone, Copy, Debug, Eq, Hash, MallocSizeOf, Parse, PartialEq, SpecifiedValueInfo, ToCss, ToShmem,
 )]
 #[allow(missing_docs)]
-#[cfg(feature = "gecko")]
 pub enum SystemFont {
     /// https://drafts.csswg.org/css-fonts/#valdef-font-caption
     Caption,
@@ -85,38 +84,53 @@ pub enum SystemFont {
     /// https://drafts.csswg.org/css-fonts/#valdef-font-status-bar
     StatusBar,
     /// Internal system font, used by the `<menupopup>`s on macOS.
+    #[cfg(feature = "gecko")]
     #[parse(condition = "ParserContext::chrome_rules_enabled")]
     MozPullDownMenu,
     /// Internal system font, used for `<button>` elements.
+    #[cfg(feature = "gecko")]
     #[parse(condition = "ParserContext::chrome_rules_enabled")]
     MozButton,
     /// Internal font, used by `<select>` elements.
+    #[cfg(feature = "gecko")]
     #[parse(condition = "ParserContext::chrome_rules_enabled")]
     MozList,
     /// Internal font, used by `<input>` elements.
+    #[cfg(feature = "gecko")]
     #[parse(condition = "ParserContext::chrome_rules_enabled")]
     MozField,
+    #[cfg(feature = "gecko")]
     #[css(skip)]
     End, // Just for indexing purposes.
 }
 
-// We don't parse system fonts in servo, but in the interest of not
-// littering a lot of code with `if engine == "gecko"` conditionals,
-// we have a dummy system font module that does nothing
-
-#[derive(
-    Clone, Copy, Debug, Eq, Hash, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem,
-)]
-#[allow(missing_docs)]
-#[cfg(feature = "servo")]
-/// void enum for system font, can never exist
-pub enum SystemFont {}
-
-#[allow(missing_docs)]
+/// (csim: every system font of a Servo build is the one the embedder's form controls are set in, at the initial size: no
+/// desktop's settings are read. Chrome 159 without a desktop has the same, Firefox 162 `16px sans-serif`.)
 #[cfg(feature = "servo")]
 impl SystemFont {
-    pub fn parse(_: &mut Parser) -> Result<Self, ()> {
-        Err(())
+    /// Its family.
+    pub fn font_family() -> computed::FontFamily {
+        computed::FontFamily::for_system_font("Arial")
+    }
+
+    /// Its size.
+    pub fn font_size() -> CSSPixelLength {
+        computed::FontSize::medium().computed_size()
+    }
+
+    /// Its style.
+    pub fn font_style() -> computed::FontStyle {
+        computed::FontStyle::NORMAL
+    }
+
+    /// Its width.
+    pub fn font_stretch() -> computed::FontStretch {
+        computed::FontStretch::NORMAL
+    }
+
+    /// Its weight.
+    pub fn font_weight() -> computed::FontWeight {
+        computed::FontWeight::NORMAL
     }
 }
 
@@ -994,19 +1008,15 @@ impl FontSize {
                 },
                 FontSize::System(_) => {
                     #[cfg(feature = "servo")]
-                    {
-                        unreachable!()
-                    }
+                    let size = SystemFont::font_size();
                     #[cfg(feature = "gecko")]
-                    {
-                        context
-                            .cached_system_font
-                            .as_ref()
-                            .unwrap()
-                            .font_size
-                            .computed_size()
-                            .zoom(context.builder.effective_zoom)
-                    }
+                    let size = context
+                        .cached_system_font
+                        .as_ref()
+                        .unwrap()
+                        .font_size
+                        .computed_size();
+                    size.zoom(context.builder.effective_zoom)
                 },
             };
         // (…quantized for Gecko's font-instance economy only: the computed size is the size, as Chrome and the spec have

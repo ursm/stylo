@@ -703,10 +703,12 @@ pub enum QueryExpressionValue {
     Time(Time),
     /// A custom property name.
     Custom(DashedIdent),
-    /// An arbitrary substitution function (var(), attr(), env()), stored as a string
+    /// A value with an arbitrary substitution function (var(), attr(), env()) in it, stored as a string
     /// for later evaluation. We store this as a custom-property value to make it easy
     /// to resolve later.
     Function(Box<CustomVariableValue>),
+    /// Any other `<declaration-value>`, which compares with nothing.
+    Other(String),
 }
 
 impl QueryExpressionValue {
@@ -731,6 +733,7 @@ impl QueryExpressionValue {
             QueryExpressionValue::Time(ref v) => v.to_css(dest),
             QueryExpressionValue::Custom(ref v) => v.to_css(dest),
             QueryExpressionValue::Function(ref f) => f.to_css(dest),
+            QueryExpressionValue::Other(ref text) => dest.write_str(text),
             QueryExpressionValue::Enumerated(value) => match for_expr
                 .expect("caller should have passed for_expr")
                 .feature()
@@ -904,6 +907,58 @@ impl ToCss for QueryStyleRange {
 }
 
 impl QueryStyleRange {
+    /// Parses a `<style-range-value>`: `<custom-property-name> | <declaration-value>`.
+    fn parse_value<'i, 't>(
+        context: &ParserContext,
+        input: &mut Parser<'i, 't>,
+    ) -> Result<QueryExpressionValue, ParseError<'i>> {
+        let is_operator = |t: &Token| matches!(*t, Token::Delim('<' | '>' | '='));
+        let comparable = input.try_parse(|input| {
+            let value = QueryExpressionValue::parse_for_style_range(context, input)?;
+            let end = input.state();
+            if !input.next().map_or(true, is_operator) {
+                return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
+            }
+            input.reset(&end);
+            Ok(value)
+        });
+        if comparable.is_ok() {
+            return comparable;
+        }
+        input.skip_whitespace();
+        let start = input.position();
+        loop {
+            // (Past a block or a function whole, which `next` leaves to be skipped.)
+            input.skip_whitespace();
+            let end = input.state();
+            match input.next() {
+                Ok(t) if is_operator(t) => {
+                    input.reset(&end);
+                    break;
+                },
+                Ok(t) if t.is_parse_error() || matches!(*t, Token::Delim('!') | Token::Semicolon) => {
+                    return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
+                },
+                Ok(_) => {},
+                Err(_) => break,
+            }
+        }
+        let text = input.slice_from(start).trim_ascii_end();
+        if text.is_empty() {
+            return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
+        }
+        // One with something to substitute may be a comparable value then: `calc(var(--x) + 1)`.
+        let value = CustomVariableValue::parse(
+            &mut Parser::new(&mut ParserInput::new(text)),
+            Some(&context.namespaces.prefixes),
+            context.url_data,
+        );
+        Ok(match value {
+            Ok(value) if value.has_references() => QueryExpressionValue::Function(Box::new(value)),
+            _ => QueryExpressionValue::Other(text.to_owned()),
+        })
+    }
+
     /// Parses the following range syntax:
     ///
     ///   value <operator> value
@@ -915,27 +970,29 @@ impl QueryStyleRange {
         context: &ParserContext,
         input: &mut Parser<'i, 't>,
     ) -> Result<Self, ParseError<'i>> {
-        let value1 = QueryExpressionValue::parse_for_style_range(context, input)?;
+        let value1 = Self::parse_value(context, input)?;
         let op1 = Operator::parse(input)?;
-        let value2 = QueryExpressionValue::parse_for_style_range(context, input)?;
+        let value2 = Self::parse_value(context, input)?;
 
-        if let Ok(op2) = input.try_parse(|i| Operator::parse(i)) {
-            if op1.is_compatible_with(op2) {
-                let value3 = QueryExpressionValue::parse_for_style_range(context, input)?;
-                return Ok(Self::StyleRange3 {
-                    value1,
-                    op1,
-                    value2,
-                    op2,
-                    value3,
-                });
-            }
+        if input.is_exhausted() {
+            return Ok(Self::StyleRange2 {
+                value1,
+                op1,
+                value2,
+            });
         }
 
-        Ok(Self::StyleRange2 {
+        let op2 = Operator::parse(input)?;
+        if !op1.is_compatible_with(op2) {
+            return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
+        }
+        let value3 = Self::parse_value(context, input)?;
+        Ok(Self::StyleRange3 {
             value1,
             op1,
             value2,
+            op2,
+            value3,
         })
     }
 
@@ -1091,7 +1148,7 @@ impl QueryStyleRange {
             QueryExpressionValue::Time(v) => Some(Component::Time(v.to_computed_value(context))),
             // It's unclear to me what CSS-wide keywords would mean in a style-range query;
             // for now, at least, they'll just fail to resolve.
-            QueryExpressionValue::Keyword(_) => None,
+            QueryExpressionValue::Keyword(_) | QueryExpressionValue::Other(_) => None,
             _ => {
                 debug_assert!(false, "unexpected value type in style range");
                 None

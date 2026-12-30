@@ -273,6 +273,18 @@ impl StyleQuery {
     }
 }
 
+impl StyleQuery {
+    /// Whether there is a `<general-enclosed>` term in it.
+    fn has_unknown(&self) -> bool {
+        match *self {
+            Self::GeneralEnclosed(_) => true,
+            Self::Feature(_) => false,
+            Self::Not(ref c) | Self::InParens(ref c) => c.has_unknown(),
+            Self::Operation(ref conditions, _) => conditions.iter().any(Self::has_unknown),
+        }
+    }
+}
+
 impl OperationParser for StyleQuery {
     fn parse_in_parens<'i, 't>(
         context: &ParserContext,
@@ -327,11 +339,16 @@ impl StyleFeature {
         context: &ParserContext,
         input: &mut Parser<'i, 't>,
     ) -> Result<Self, ParseError<'i>> {
-        if let Ok(range) = input.try_parse(|i| QueryStyleRange::parse(context, i)) {
-            return Ok(Self::Range(range));
+        let plain = input.try_parse(|i| {
+            let plain = StyleFeaturePlain::parse(context, i)?;
+            i.expect_exhausted()?;
+            Ok::<_, ParseError<'i>>(plain)
+        });
+        if let Ok(plain) = plain {
+            return Ok(Self::Plain(plain));
         }
 
-        Ok(Self::Plain(StyleFeaturePlain::parse(context, input)?))
+        Ok(Self::Range(QueryStyleRange::parse(context, input)?))
     }
 
     fn matches(
@@ -815,10 +832,12 @@ impl QueryCondition {
     }
 
     /// Whether this is a `<general-enclosed>` term with nothing to substitute, which could make a
-    /// known one of it (`matches_general`).
+    /// known one of it (`matches_general`), or a style() query with one.
     fn is_unknown(&self) -> bool {
-        let Self::GeneralEnclosed(ref text, ref url_data) = *self else {
-            return false;
+        let (text, url_data) = match *self {
+            Self::GeneralEnclosed(ref text, ref url_data) => (text, url_data),
+            Self::Style(ref query) => return query.has_unknown(),
+            _ => return false,
         };
         let mut input = ParserInput::new(text);
         !custom_properties::SpecifiedValue::parse(&mut Parser::new(&mut input), None, url_data)

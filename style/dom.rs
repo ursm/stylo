@@ -858,6 +858,10 @@ pub trait TElement:
     /// triggering since their styles are resolved lazily during painting.
     fn note_highlight_pseudo_style_invalidated(&self) {}
 
+    /// (csim) Called with the attributes of a container that a condition asked for (`attr()` in a
+    /// `style()` query): a change of one may move what the condition comes to.
+    fn note_queried_attributes(&self, _attributes: &AttributeReferences) {}
+
     /// The shadow root this element is a host of.
     fn shadow_root(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot>;
 

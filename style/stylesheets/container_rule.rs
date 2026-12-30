@@ -326,7 +326,7 @@ impl ContainerCondition {
             container, /* known_parent_style = */ None, /* is_pseudo = */ false,
         );
         let mut attribute_tracker = AttributeTracker::new(&container);
-        Context::for_container_query_evaluation(
+        let matches = Context::for_container_query_evaluation(
             stylist.device(),
             Some(stylist),
             Some(info),
@@ -358,7 +358,9 @@ impl ContainerCondition {
                 }
                 matches
             },
-        )
+        );
+        container.note_queried_attributes(&attribute_tracker.finalize());
+        matches
     }
 }
 

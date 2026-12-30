@@ -949,9 +949,10 @@ trait PrivateMatchMethods: TElement {
             // If we're becoming or stopped to become a named container, we need to potentially
             // restyle children.
             children_hint |= RestyleHint::RESTYLE_IF_AFFECTED_BY_NAMED_STYLE_CONTAINER;
-        } else if custom_properties_changed {
-            // Custom property changes affect style queries. How specifically depends on whether
-            // we're a named container (more expensive, need to check the subtree) or not.
+        } else if custom_properties_changed || style_query_units_changed(old_values, new_values) {
+            // Custom property changes affect style queries, and so do those of what the units in
+            // them are of. How specifically depends on whether we're a named container (more
+            // expensive, need to check the subtree) or not.
             children_hint |= if !new_container_name.is_none() {
                 RestyleHint::RESTYLE_IF_AFFECTED_BY_NAMED_STYLE_CONTAINER
             } else {
@@ -976,6 +977,14 @@ trait PrivateMatchMethods: TElement {
 
         children_hint
     }
+}
+
+/// (csim) Whether the font or the writing mode, which the relative units of a `style()` query asked of an
+/// element are of (`style(--length: 10vi)`), changed.
+fn style_query_units_changed(old_values: &ComputedValues, new_values: &ComputedValues) -> bool {
+    old_values.writing_mode != new_values.writing_mode
+        || (!std::ptr::eq(old_values.get_font(), new_values.get_font())
+            && old_values.get_font() != new_values.get_font())
 }
 
 /// Whether we need to recascade children for a change in non-inherited properties.

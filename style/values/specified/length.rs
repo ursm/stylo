@@ -188,12 +188,12 @@ impl LengthUnit {
             "dvi" if !in_page_rule => Self::Dvi,
             // Container query lengths. Inherit the limitation from viewport units since
             // we may fall back to them.
-            "cqw" if !in_page_rule => Self::Cqw,
-            "cqh" if !in_page_rule => Self::Cqh,
-            "cqi" if !in_page_rule => Self::Cqi,
-            "cqb" if !in_page_rule => Self::Cqb,
-            "cqmin" if !in_page_rule => Self::Cqmin,
-            "cqmax" if !in_page_rule => Self::Cqmax,
+            "cqw" if allows_computational_dependence && !in_page_rule => Self::Cqw,
+            "cqh" if allows_computational_dependence && !in_page_rule => Self::Cqh,
+            "cqi" if allows_computational_dependence && !in_page_rule => Self::Cqi,
+            "cqb" if allows_computational_dependence && !in_page_rule => Self::Cqb,
+            "cqmin" if allows_computational_dependence && !in_page_rule => Self::Cqmin,
+            "cqmax" if allows_computational_dependence && !in_page_rule => Self::Cqmax,
             _ => return Err(()),
         })
     }

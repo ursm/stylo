@@ -16,7 +16,6 @@ use crate::dom::AttributeTracker;
 use crate::parser::{Parse, ParserContext};
 use crate::properties::{self, CSSWideKeyword};
 use crate::properties_and_values::value::{ComputedValueComponent as Component, ValueInner};
-use crate::selector_map::PrecomputedHashSet;
 use crate::str::{starts_with_ignore_ascii_case, string_as_ascii_lowercase};
 use crate::stylesheets::{CssRuleType, Origin, UrlExtraData};
 use crate::values::computed::{self, CSSPixelLength, ToComputedValue};
@@ -26,6 +25,7 @@ use crate::values::specified::{
 use crate::values::DashedIdent;
 use crate::{Atom, Zero};
 use cssparser::{Parser, ParserInput, Token};
+use rustc_hash::FxHashSet;
 use selectors::kleene_value::KleeneValue;
 use std::cmp::Ordering;
 use std::fmt::{self, Write};
@@ -1002,30 +1002,16 @@ impl QueryStyleRange {
         context: &computed::Context,
         attribute_tracker: &mut AttributeTracker,
     ) -> KleeneValue {
+        let mut resolve = |value| Self::resolve_value(value, context, attribute_tracker);
+        let compare = |a: &Option<Component>, op: &Operator, b: &Option<Component>| {
+            Self::compare_values(a.as_ref(), b.as_ref()).is_some_and(|c| op.evaluate(c))
+        };
         match self {
             QueryStyleRange::StyleRange2 {
                 ref value1,
                 ref op1,
                 ref value2,
-            } => Self::compare_values(
-                Self::resolve_value(
-                    value1,
-                    context,
-                    attribute_tracker,
-                    &mut PrecomputedHashSet::default(),
-                )
-                .as_ref(),
-                Self::resolve_value(
-                    value2,
-                    context,
-                    attribute_tracker,
-                    &mut PrecomputedHashSet::default(),
-                )
-                .as_ref(),
-            )
-            .is_some_and(|c| op1.evaluate(c))
-            .into(),
-
+            } => compare(&resolve(value1), op1, &resolve(value2)),
             QueryStyleRange::StyleRange3 {
                 ref value1,
                 ref op1,
@@ -1033,142 +1019,99 @@ impl QueryStyleRange {
                 ref op2,
                 ref value3,
             } => {
-                let v1 = Self::resolve_value(
-                    value1,
-                    context,
-                    attribute_tracker,
-                    &mut PrecomputedHashSet::default(),
-                );
-                let v2 = Self::resolve_value(
-                    value2,
-                    context,
-                    attribute_tracker,
-                    &mut PrecomputedHashSet::default(),
-                );
-                Self::compare_values(v1.as_ref(), v2.as_ref())
-                    .is_some_and(|c1| {
-                        op1.evaluate(c1)
-                            && Self::compare_values(
-                                v2.as_ref(),
-                                Self::resolve_value(
-                                    value3,
-                                    context,
-                                    attribute_tracker,
-                                    &mut PrecomputedHashSet::default(),
-                                )
-                                .as_ref(),
-                            )
-                            .is_some_and(|c2| op2.evaluate(c2))
-                    })
-                    .into()
+                let value2 = resolve(value2);
+                compare(&resolve(value1), op1, &value2) && compare(&value2, op2, &resolve(value3))
             },
         }
+        .into()
     }
 
     // Resolve a QueryExpressionValue to its computed value for comparison.
+    //
+    // A custom property with a "universal-syntax" value, or a value with a substitution function
+    // in it, stands for the value its text parses to, which may be another of either: a text met
+    // again has no value (`--a: --b; --b: --a`, or an attribute that asks for itself).
     fn resolve_value(
         value: &QueryExpressionValue,
         context: &computed::Context,
         attribute_tracker: &mut AttributeTracker,
-        visited_set: &mut PrecomputedHashSet<DashedIdent>,
     ) -> Option<Component> {
-        match value {
-            QueryExpressionValue::Custom(ident) => {
-                // `ident` is the dashed ident, but we need the name
-                // without "--" for custom-property lookup.
-                let name = ident.undashed();
-                let stylist = context
-                    .builder
-                    .stylist
-                    .expect("container queries should have a stylist around");
-                let registration = stylist.get_custom_property_registration(&name);
-                let current_value = context
-                    .inherited_custom_properties()
-                    .get(registration, &name)?;
-                match &current_value.v {
-                    ValueInner::Component(component) => Some(component.clone()),
-                    ValueInner::Universal(v) => {
-                        // If visited_set.insert() returns false, ident was already seen
-                        // and we risk infinite recursion, so instead return None
-                        // (i.e. the value cannot be resolved).
-                        if visited_set.insert(ident.clone()) {
-                            Self::resolve_universal(
-                                &v.css,
-                                &v.url_data,
-                                context,
-                                attribute_tracker,
-                                visited_set,
-                            )
-                        } else {
-                            None
-                        }
-                    },
-                    ValueInner::List(_) => {
-                        debug_assert!(false, "We don't parse list values in style queries");
-                        None
-                    },
-                }
-            },
-            QueryExpressionValue::Function(value) => {
-                let sub_funcs = ComputedSubstitutionFunctions::new(
-                    Some(context.inherited_custom_properties().clone()),
-                    None,
-                );
-                let stylist = context
-                    .builder
-                    .stylist
-                    .expect("container queries should have a stylist around");
-                let substituted = custom_properties::substitute(
-                    &value,
-                    &sub_funcs,
-                    stylist,
-                    context,
-                    attribute_tracker,
-                )
-                .ok()?;
-                Self::resolve_universal(
-                    &substituted.css,
-                    &value.url_data,
-                    context,
-                    attribute_tracker,
-                    visited_set,
-                )
-            },
-            QueryExpressionValue::Length(v) => {
-                Some(Component::Length(v.to_computed_value(context)))
-            },
-            QueryExpressionValue::Float(v) => Some(Component::Number(v.to_computed_value(context))),
-            QueryExpressionValue::Resolution(v) => {
-                Some(Component::Resolution(v.to_computed_value(context)))
-            },
-            QueryExpressionValue::Percentage(v) => {
-                Some(Component::Percentage(v.to_computed_value(context)))
-            },
-            QueryExpressionValue::Angle(v) => Some(Component::Angle(v.to_computed_value(context))),
-            QueryExpressionValue::Time(v) => Some(Component::Time(v.to_computed_value(context))),
-            // It's unclear to me what CSS-wide keywords would mean in a style-range query;
-            // for now, at least, they'll just fail to resolve.
-            QueryExpressionValue::Keyword(_) | QueryExpressionValue::Other(_) => None,
-            _ => {
-                debug_assert!(false, "unexpected value type in style range");
-                None
-            },
+        let stylist = context
+            .builder
+            .stylist
+            .expect("container queries should have a stylist around");
+        let mut seen = FxHashSet::default();
+        let mut resolved;
+        let mut value = value;
+        loop {
+            let (css, url_data) = match value {
+                QueryExpressionValue::Custom(ident) => {
+                    // `ident` is the dashed ident, but we need the name
+                    // without "--" for custom-property lookup.
+                    let name = ident.undashed();
+                    let registration = stylist.get_custom_property_registration(&name);
+                    let current_value = context
+                        .inherited_custom_properties()
+                        .get(registration, &name)?;
+                    match &current_value.v {
+                        ValueInner::Component(component) => return Some(component.clone()),
+                        ValueInner::Universal(v) => (v.css.to_string(), v.url_data.clone()),
+                        ValueInner::List(_) => {
+                            debug_assert!(false, "We don't parse list values in style queries");
+                            return None;
+                        },
+                    }
+                },
+                QueryExpressionValue::Function(value) => {
+                    let sub_funcs = ComputedSubstitutionFunctions::new(
+                        Some(context.inherited_custom_properties().clone()),
+                        None,
+                    );
+                    let substituted = custom_properties::substitute(
+                        &value,
+                        &sub_funcs,
+                        stylist,
+                        context,
+                        attribute_tracker,
+                    )
+                    .ok()?;
+                    (substituted.css.to_string(), value.url_data.clone())
+                },
+                _ => return Self::to_component(value, context),
+            };
+            resolved = Self::parse_universal(&css, &url_data)?;
+            if !seen.insert(css) {
+                return None;
+            }
+            value = &resolved;
         }
     }
 
-    // If a custom-property QueryExpressionValue has a "universal-syntax" value, we need to
-    // send the current CSS text of the value to QueryExpressionValue::parse_for_style_range
-    // to try and resolve to a specific typed value.
-    // After parsing, this will call back to QueryExpressionValue::resolve_value with the
-    // parsed result, which has the potential for mutual recursion; we keep track of a
-    // visited_set of custom property names to protect against this.
-    fn resolve_universal(
-        css_text: &str,
-        url_data: &UrlExtraData,
-        context: &computed::Context,
-        attribute_tracker: &mut AttributeTracker,
-        visited_set: &mut PrecomputedHashSet<DashedIdent>,
-    ) -> Option<Component> {
+    // The computed value of one that is a value of its own.
+    fn to_component(value: &QueryExpressionValue, context: &computed::Context) -> Option<Component> {
+        Some(match value {
+            QueryExpressionValue::Length(v) => Component::Length(v.to_computed_value(context)),
+            QueryExpressionValue::Float(v) => Component::Number(v.to_computed_value(context)),
+            QueryExpressionValue::Resolution(v) => {
+                Component::Resolution(v.to_computed_value(context))
+            },
+            QueryExpressionValue::Percentage(v) => {
+                Component::Percentage(v.to_computed_value(context))
+            },
+            QueryExpressionValue::Angle(v) => Component::Angle(v.to_computed_value(context)),
+            QueryExpressionValue::Time(v) => Component::Time(v.to_computed_value(context)),
+            // It's unclear to me what CSS-wide keywords would mean in a style-range query;
+            // for now, at least, they'll just fail to resolve.
+            QueryExpressionValue::Keyword(_) | QueryExpressionValue::Other(_) => return None,
+            _ => {
+                debug_assert!(false, "unexpected value type in style range");
+                return None;
+            },
+        })
+    }
+
+    // The typed value the CSS text of a "universal-syntax" value stands for.
+    fn parse_universal(css_text: &str, url_data: &UrlExtraData) -> Option<QueryExpressionValue> {
         let parser_context = ParserContext::new(
             Origin::Author,
             url_data,
@@ -1181,11 +1124,7 @@ impl QueryStyleRange {
             /* attr_taint */ Default::default(),
         );
         let mut input = ParserInput::new(css_text);
-        QueryExpressionValue::parse_for_style_range(&parser_context, &mut Parser::new(&mut input))
-            .ok()
-            .and_then(|parsed| {
-                Self::resolve_value(&parsed, context, attribute_tracker, visited_set)
-            })
+        QueryExpressionValue::parse_for_style_range(&parser_context, &mut Parser::new(&mut input)).ok()
     }
 
     fn compare_values(value1: Option<&Component>, value2: Option<&Component>) -> Option<Ordering> {

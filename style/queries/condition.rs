@@ -831,6 +831,13 @@ impl QueryCondition {
         }
     }
 
+    /// Whether there is a `<general-enclosed>` term in it.
+    fn has_general(&self) -> bool {
+        let mut has = false;
+        self.visit(&mut |condition| has |= matches!(*condition, Self::GeneralEnclosed(..)));
+        has
+    }
+
     /// Whether this is a `<general-enclosed>` term with nothing to substitute, which could make a
     /// known one of it (`matches_general`), or a style() query with one.
     fn is_unknown(&self) -> bool {
@@ -1045,10 +1052,9 @@ impl QueryCondition {
             &mut Parser::new(&mut input),
             FeatureType::Container,
         ) {
-            Ok(Self::GeneralEnclosed(..)) => {
-                // If the result is still GeneralEnclosed, the query is unknown.
-                KleeneValue::Unknown
-            },
+            // If there is still a `<general-enclosed>` term in the result, the query is unknown:
+            // what an attribute brings in is substituted no further, which might never end.
+            Ok(query) if query.has_general() => KleeneValue::Unknown,
             Ok(query) => query.matches(context, custom, attribute_tracker),
             Err(_) => KleeneValue::Unknown,
         };

@@ -618,7 +618,10 @@ pub enum NonTSPseudoClass {
     Open,
     Optional,
     OutOfRange,
+    Paused,
+    PictureInPicture,
     PlaceholderShown,
+    Playing,
     PopoverOpen,
     ReadOnly,
     ReadWrite,
@@ -719,7 +722,10 @@ impl ToCss for NonTSPseudoClass {
             Self::Open => ":open",
             Self::Optional => ":optional",
             Self::OutOfRange => ":out-of-range",
+            Self::Paused => ":paused",
+            Self::PictureInPicture => ":picture-in-picture",
             Self::PlaceholderShown => ":placeholder-shown",
+            Self::Playing => ":playing",
             Self::PopoverOpen => ":popover-open",
             Self::ReadOnly => ":read-only",
             Self::ReadWrite => ":read-write",
@@ -769,6 +775,9 @@ impl NonTSPseudoClass {
             Self::Open => ElementState::OPEN,
             Self::Optional => ElementState::OPTIONAL_,
             Self::OutOfRange => ElementState::OUTOFRANGE,
+            // (…`:playing` the media elements without it: `ElementWrapper::match_non_ts_pseudo_class`)
+            Self::Paused | Self::Playing => ElementState::PAUSED,
+            Self::PictureInPicture => ElementState::PICTURE_IN_PICTURE,
             Self::PlaceholderShown => ElementState::PLACEHOLDER_SHOWN,
             Self::PopoverOpen => ElementState::POPOVER_OPEN,
             Self::ServoListBox => ElementState::SERVO_LIST_BOX,
@@ -887,6 +896,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "focus-within" => NonTSPseudoClass::FocusWithin,
             "fullscreen" => NonTSPseudoClass::Fullscreen,
             "hover" => NonTSPseudoClass::Hover,
+            "in-range" => NonTSPseudoClass::InRange,
             "indeterminate" => NonTSPseudoClass::Indeterminate,
             "invalid" => NonTSPseudoClass::Invalid,
             "link" => NonTSPseudoClass::Link,
@@ -894,7 +904,10 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "open" => NonTSPseudoClass::Open,
             "optional" => NonTSPseudoClass::Optional,
             "out-of-range" => NonTSPseudoClass::OutOfRange,
+            "paused" => NonTSPseudoClass::Paused,
+            "picture-in-picture" => NonTSPseudoClass::PictureInPicture,
             "placeholder-shown" => NonTSPseudoClass::PlaceholderShown,
+            "playing" => NonTSPseudoClass::Playing,
             "popover-open" => NonTSPseudoClass::PopoverOpen,
             "read-only" => NonTSPseudoClass::ReadOnly,
             "read-write" => NonTSPseudoClass::ReadWrite,
@@ -933,11 +946,11 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
         &self,
         name: CowRcStr<'i>,
         parser: &mut CssParser<'i, 't>,
-        after_part: bool,
+        _after_part: bool,
     ) -> Result<NonTSPseudoClass, ParseError<'i>> {
         let pseudo_class = match_ignore_ascii_case! { &name,
             // Selectors 4's `:lang(<language-range>#)`: the ranges are kept comma-joined, in the order written.
-            "lang" if !after_part => {
+            "lang" => {
                 let ranges = parser.parse_comma_separated(|p| {
                     Ok(p.expect_ident_or_string()?.as_ref().to_owned())
                 })?;

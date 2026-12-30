@@ -191,25 +191,22 @@ impl LengthPercentage {
     /// Given a `LengthPercentage` value `v`, construct the value representing
     /// `calc(100% - v)`.
     pub fn hundred_percent_minus(v: Self, clamping_mode: AllowedNumericType) -> Self {
-        // TODO: This could in theory take ownership of the calc node in `v` if
-        // possible instead of cloning.
-        let mut node = v.to_calc_node();
-        node.negate();
-
-        let new_node = CalcNode::Sum(
-            vec![
-                CalcNode::Leaf(ComputedLeaf::Percentage(Percentage::hundred())),
-                node,
-            ]
-            .into(),
-        );
-
-        Self::new_calc(new_node, clamping_mode)
+        Self::hundred_percent_minus_list(&[&v], clamping_mode)
     }
 
     /// Given a list of `LengthPercentage` values, construct the value representing
     /// `calc(100% - the sum of the list)`.
     pub fn hundred_percent_minus_list(list: &[&Self], clamping_mode: AllowedNumericType) -> Self {
+        // Percentages alone are taken off as they are written, to the seven digits a fraction keeps
+        // of them: `100% - (20% + 60%)` is the `20%` it is compared with.
+        let left = list.iter().try_fold(100f64, |left, lp| {
+            lp.to_percentage().map(|p| left - f64::from(p.0) * 100.)
+        });
+        if let Some(left) = left {
+            let left = (left * 1e4).round() / 1e6;
+            return Self::new_percent(Percentage(clamping_mode.clamp(left as f32)));
+        }
+
         let mut new_list = vec![CalcNode::Leaf(ComputedLeaf::Percentage(
             Percentage::hundred(),
         ))];

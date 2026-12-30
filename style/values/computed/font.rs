@@ -23,7 +23,7 @@ use crate::values::specified::font::{
 use crate::values::specified::length::{FontBaseSize, LineHeightBase};
 use crate::values::CSSInteger;
 use crate::Atom;
-use cssparser::{match_ignore_ascii_case, serialize_identifier, CssStringWriter, Parser};
+use cssparser::{match_ignore_ascii_case, CssStringWriter, Parser};
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 use num_traits::abs;
 use num_traits::cast::AsPrimitive;
@@ -546,36 +546,40 @@ impl FamilyName {
     }
 }
 
+impl FamilyName {
+    /// (csim) Whether it is written as identifiers. A name that is one is, whether it was quoted or not, but for a
+    /// quoted one that is a keyword of `font-family`; one an escape would be in never is: Chrome and Firefox alike. Of
+    /// several words, on which the two part, it is as it was specified.
+    fn is_written_unquoted(&self) -> bool {
+        const KEYWORDS: [&str; 20] = [
+            "serif", "sans-serif", "cursive", "fantasy", "monospace", "system-ui", "emoji", "math", "fangsong",
+            "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "inherit", "initial", "unset", "revert",
+            "revert-layer", "revert-rule", "default",
+        ];
+        let plain = |word: &str| {
+            let bytes = word.as_bytes();
+            let start = bytes.strip_prefix(b"-").unwrap_or(bytes);
+            start.first().is_some_and(|b| !b.is_ascii_digit())
+                && bytes.iter().all(|b| b.is_ascii_alphanumeric() || !b.is_ascii() || matches!(b, b'-' | b'_'))
+        };
+        let name = &*self.name;
+        let unquoted = self.syntax == FontFamilyNameSyntax::Identifiers;
+        let keyword = || KEYWORDS.iter().any(|k| name.eq_ignore_ascii_case(k));
+        name.split(' ').all(plain) && (unquoted || !(name.contains(' ') || keyword()))
+    }
+}
+
 impl ToCss for FamilyName {
     fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
     where
         W: fmt::Write,
     {
-        match self.syntax {
-            FontFamilyNameSyntax::Quoted => {
-                dest.write_char('"')?;
-                write!(CssStringWriter::new(dest), "{}", self.name)?;
-                dest.write_char('"')
-            },
-            FontFamilyNameSyntax::Identifiers => {
-                let mut first = true;
-                for ident in self.name.to_string().split(' ') {
-                    if first {
-                        first = false;
-                    } else {
-                        dest.write_char(' ')?;
-                    }
-                    debug_assert!(
-                        !ident.is_empty(),
-                        "Family name with leading, \
-                         trailing, or consecutive white spaces should \
-                         have been marked quoted by the parser"
-                    );
-                    serialize_identifier(ident, dest)?;
-                }
-                Ok(())
-            },
+        if self.is_written_unquoted() {
+            return dest.write_str(&self.name);
         }
+        dest.write_char('"')?;
+        write!(CssStringWriter::new(dest), "{}", self.name)?;
+        dest.write_char('"')
     }
 }
 

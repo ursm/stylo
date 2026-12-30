@@ -98,8 +98,9 @@ pub enum PseudoElement {
     ViewTransitionOld(Box<PtNameAndClassSelector>),
     ViewTransitionNew(Box<PtNameAndClassSelector>),
 
-    // (csim) `::highlight(<custom-ident>)` (CSS Highlight API), computed on request, by its name.
-    Highlight(Atom),
+    // (csim) `::highlight(<custom-ident>)` (CSS Highlight API), computed on request, by its name — None in a selector's
+    // `::highlight(*)`, which any is.
+    Highlight(Option<Atom>),
 
     // (csim) A `::-webkit-` pseudo-element no specification defines, which parses — a selector naming one is valid and
     // matches nothing, so the rest of its list still applies — as Gecko's does (CSS Selectors 4 §3.6.2 / Compat).
@@ -192,7 +193,10 @@ impl ToCss for PseudoElement {
         }
         if let Highlight(ref name) = *self {
             dest.write_str("::highlight(")?;
-            serialize_atom_identifier(name, dest)?;
+            match *name {
+                Some(ref name) => serialize_atom_identifier(name, dest)?,
+                None => dest.write_char('*')?,
+            }
             return dest.write_char(')');
         }
         if let Some(named) = self.pt_name_and_classes() {
@@ -275,7 +279,11 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
     }
 
     fn specificity_count(&self) -> u32 {
-        self.pt_name_and_classes().map_or(1, |named| named.specificity_count())
+        match self.pt_name_and_classes() {
+            Some(named) => named.specificity_count(),
+            // (`::highlight(*)` has none, in Chrome and Firefox)
+            None => !matches!(self, Self::Highlight(None)) as u32,
+        }
     }
 
     fn is_in_pseudo_element_tree(&self) -> bool {
@@ -298,11 +306,12 @@ impl PseudoElement {
         }
     }
 
-    /// (csim) Whether a selector's pseudo-element selects `other`, an element-backed one: the same, or — of a named one in a
-    /// view transition's tree — that name and those classes.
+    /// (csim) Whether a selector's pseudo-element selects `other`, an element-backed one or a highlight: the same, or — of a
+    /// named one in a view transition's tree — that name and those classes, or any highlight.
     pub fn selects(&self, other: &Self) -> bool {
         match (self.pt_name_and_classes(), other.pt_name_and_classes()) {
             (Some(selector), Some(named)) => self.index() == other.index() && selector.matches(named),
+            _ if matches!(self, Self::Highlight(None)) => other.is_highlight(),
             _ => self == other,
         }
     }
@@ -1039,7 +1048,10 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
         arguments: &mut CssParser<'i, 't>,
     ) -> Result<PseudoElement, ParseError<'i>> {
         if name.eq_ignore_ascii_case("highlight") {
-            return Ok(PseudoElement::Highlight(Atom::from(arguments.expect_ident()?.as_ref())));
+            if arguments.try_parse(|i| i.expect_delim('*')).is_ok() {
+                return Ok(PseudoElement::Highlight(None));
+            }
+            return Ok(PseudoElement::Highlight(Some(Atom::from(arguments.expect_ident()?.as_ref()))));
         }
         if name.eq_ignore_ascii_case("picker") {
             arguments.expect_ident_matching("select")?;

@@ -145,7 +145,7 @@ bitflags! {
     /// e.g.
     /// clip-path: all basic shapes.
     /// motion-path: all basic shapes (but a path() has no fill-rule).
-    /// shape-outside: inset(), circle(), ellipse(), polygon().
+    /// shape-outside: all basic shapes.
     ///
     /// Also there are some properties we don't support for now:
     /// shape-inside: inset(), circle(), ellipse(), polygon().
@@ -193,7 +193,9 @@ bitflags! {
             Self::RECT.bits() |
             Self::CIRCLE.bits() |
             Self::ELLIPSE.bits() |
-            Self::POLYGON.bits();
+            Self::POLYGON.bits() |
+            Self::PATH.bits() |
+            Self::SHAPE.bits();
     }
 }
 

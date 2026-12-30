@@ -543,6 +543,7 @@ ${id_set("PrioritaryPropertyIdSet", [p for p in data.longhands if p.is_prioritar
     MARKER_RESTRICTIONS = PropertyRestrictions.marker(data)
     PLACEHOLDER_RESTRICTIONS = PropertyRestrictions.placeholder(data)
     CUE_RESTRICTIONS = PropertyRestrictions.cue(data)
+    HIGHLIGHT_RESTRICTIONS = PropertyRestrictions.highlight(data)
 
     def restriction_flags(property):
         name = property.name
@@ -557,6 +558,8 @@ ${id_set("PrioritaryPropertyIdSet", [p for p in data.longhands if p.is_prioritar
             flags.append("APPLIES_TO_MARKER")
         if name in CUE_RESTRICTIONS:
             flags.append("APPLIES_TO_CUE")
+        if name in HIGHLIGHT_RESTRICTIONS:
+            flags.append("APPLIES_TO_HIGHLIGHT")
         return flags
 
 %>
@@ -2332,6 +2335,8 @@ impl<'a> StyleBuilder<'a> {
         let inherited_style = parent_style.unwrap_or(reset_style);
 
         let flags = inherited_style.flags.inherited();
+        // (csim) (…a highlight's properties that are not inherited ones: `inherits_as_a_highlight`)
+        let highlighted = if pseudo.is_some_and(|p| p.inherits_as_a_highlight()) { inherited_style } else { reset_style };
         Self {
             device,
             stylist,
@@ -2354,7 +2359,7 @@ impl<'a> StyleBuilder<'a> {
             % if style_struct.inherited:
             ${style_struct.ident}: StyleStructRef::Borrowed(inherited_style.get_${style_struct.name_lower}()),
             % else:
-            ${style_struct.ident}: StyleStructRef::Borrowed(reset_style.get_${style_struct.name_lower}()),
+            ${style_struct.ident}: StyleStructRef::Borrowed(${"highlighted" if style_struct.name in ("Background", "Text") else "reset_style"}.get_${style_struct.name_lower}()),
             % endif
             % endfor
         }

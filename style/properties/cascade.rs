@@ -1194,7 +1194,8 @@ impl<'a> Cascade<'a> {
                     return;
                 }
 
-                let inherited = longhand_id.inherited();
+                let inherited = longhand_id.inherited()
+                    || context.builder.pseudo.is_some_and(|p| p.inherits_as_a_highlight());
                 let zoomed = !context.builder.effective_zoom_for_inheritance.is_one()
                     && longhand_id.zoom_dependent();
                 match keyword {

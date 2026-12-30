@@ -1383,6 +1383,25 @@ class PropertyRestrictions:
             + PropertyRestrictions.spec(data, "css-transitions")
         )
 
+    # (csim) https://drafts.csswg.org/css-pseudo-4/#highlight-styling
+    @staticmethod
+    def highlight(data):
+        return set(
+            [
+                "color",
+                "background-color",
+                "text-decoration-color",
+                "text-decoration-inset",
+                "text-decoration-line",
+                "text-decoration-skip-ink",
+                "text-decoration-style",
+                "text-decoration-thickness",
+                "text-shadow",
+                "text-underline-offset",
+                "text-underline-position",
+            ]
+        )
+
     # https://www.w3.org/TR/webvtt1/#the-cue-pseudo-element
     @staticmethod
     def cue(data):

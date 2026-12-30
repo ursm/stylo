@@ -44,12 +44,13 @@ pub enum PseudoElement {
     // Eager pseudos. Keep these first so that eager_index() works.
     After = 0,
     Before,
-    Selection,
     // Make sure the UA sheet has the !important rules some of the
     // APPLIES_TO_PLACEHOLDER properties expect!
     FirstLetter,
 
     // Non-eager pseudos.
+    // (csim) `::selection` inherits from its parent element's (`inherits_as_a_highlight`), which no traversal hands it.
+    Selection,
     Backdrop,
     DetailsContent,
     // (csim) Parsed and computed on request, as `getComputedStyle(e, '::first-line')` asks; an embedder lays it out.
@@ -97,8 +98,7 @@ pub enum PseudoElement {
     ViewTransitionOld(Box<PtNameAndClassSelector>),
     ViewTransitionNew(Box<PtNameAndClassSelector>),
 
-    // (csim) `::highlight(<custom-ident>)` (CSS Highlight API), parsed and never styled here: a selector naming one is a
-    // valid selector, as in Chrome and Firefox.
+    // (csim) `::highlight(<custom-ident>)` (CSS Highlight API), computed on request, by its name.
     Highlight(Atom),
 
     // (csim) A `::-webkit-` pseudo-element no specification defines, which parses — a selector naming one is valid and
@@ -284,7 +284,7 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
 }
 
 /// The number of eager pseudo-elements. Keep this in sync with cascade_type.
-pub const EAGER_PSEUDO_COUNT: usize = 4;
+pub const EAGER_PSEUDO_COUNT: usize = 3;
 
 impl PseudoElement {
     /// (csim) What a named pseudo-element of a view transition's tree is of, or selects.
@@ -334,8 +334,7 @@ impl PseudoElement {
         let result = match i {
             0 => PseudoElement::After,
             1 => PseudoElement::Before,
-            2 => PseudoElement::Selection,
-            3 => PseudoElement::FirstLetter,
+            2 => PseudoElement::FirstLetter,
             _ => panic!("no eager pseudo-element {i}"),
         };
         debug_assert!(result.is_eager());
@@ -439,9 +438,9 @@ impl PseudoElement {
         match *self {
             PseudoElement::After
             | PseudoElement::Before
-            | PseudoElement::FirstLetter
-            | PseudoElement::Selection => PseudoElementCascadeType::Eager,
+            | PseudoElement::FirstLetter => PseudoElementCascadeType::Eager,
             PseudoElement::Backdrop
+            | PseudoElement::Selection
             | PseudoElement::FirstLine
             | PseudoElement::Highlight(..)
             | PseudoElement::UnknownWebkit(..)
@@ -494,6 +493,7 @@ impl PseudoElement {
                 PropertyFlags::APPLIES_TO_MARKER
             },
             PseudoElement::Placeholder => PropertyFlags::APPLIES_TO_PLACEHOLDER,
+            PseudoElement::Selection | PseudoElement::Highlight(..) => PropertyFlags::APPLIES_TO_HIGHLIGHT,
             _ => return None,
         })
     }
@@ -514,7 +514,15 @@ impl PseudoElement {
 
     /// Whether this pseudo-element is the ::highlight pseudo.
     pub fn is_highlight(&self) -> bool {
-        false
+        matches!(*self, Self::Highlight(..))
+    }
+
+    /// (csim) Whether every property of this pseudo-element that has no value of its own takes the one of the style it inherits
+    /// from — for the embedder to give, the same pseudo-element's of the parent element — whether the property is inherited or
+    /// not (CSS Pseudo-Elements 4 §3.5, the highlight pseudo-elements).
+    #[inline]
+    pub fn inherits_as_a_highlight(&self) -> bool {
+        self.is_selection() || self.is_highlight()
     }
 
     /// Whether this pseudo-element is the ::target-text pseudo.

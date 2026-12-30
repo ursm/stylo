@@ -2917,6 +2917,9 @@ use crate::values::specified;
 pub enum DescriptorId {
     % for descriptor in descriptors:
     /// The "${descriptor.name}" descriptor.
+    % if descriptor.aliases:
+    #[parse(aliases = "${",".join(descriptor.aliases)}")]
+    % endif
     ${descriptor.camel_case},
     % endfor
 }

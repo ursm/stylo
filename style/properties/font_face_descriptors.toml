@@ -16,8 +16,10 @@ type = "FontStyleRange"
 [font-weight]
 type = "FontWeightRange"
 
-[font-stretch]
+# (csim) The name css-fonts-4 gives it, with `font-stretch` its legacy name alias (§4.4.1).
+[font-width]
 type = "FontStretchRange"
+aliases = ["font-stretch"]
 
 [font-display]
 type = "FontDisplay"

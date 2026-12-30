@@ -904,8 +904,9 @@ class StyleStruct(object):
 
 
 class Descriptor(object):
-    def __init__(self, name, type, parser=None, gecko_pref=None, ignore_malloc_size_of=None):
+    def __init__(self, name, type, parser=None, gecko_pref=None, ignore_malloc_size_of=None, aliases=None):
         self.name = name
+        self.aliases = aliases or []
         self.type = type
         self.parser = parser
         self.gecko_pref = gecko_pref

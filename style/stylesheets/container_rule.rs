@@ -254,6 +254,12 @@ impl ContainerCondition {
     where
         E: TElement,
     {
+        // "If the <container-query> contains unknown or unsupported container features, no query
+        // container will be selected for that <container-condition>."
+        // https://drafts.csswg.org/css-conditional-5/#container-rule
+        if self.flags.contains(FeatureFlags::UNKNOWN) {
+            return None;
+        }
         match traverse_container(
             e,
             originating_element_style,

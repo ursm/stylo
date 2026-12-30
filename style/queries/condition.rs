@@ -741,6 +741,17 @@ impl QueryCondition {
         }
     }
 
+    /// Whether this is a `<general-enclosed>` term with nothing to substitute, which could make a
+    /// known one of it (`matches_general`).
+    fn is_unknown(&self) -> bool {
+        let Self::GeneralEnclosed(ref text, ref url_data) = *self else {
+            return false;
+        };
+        let mut input = ParserInput::new(text);
+        !custom_properties::SpecifiedValue::parse(&mut Parser::new(&mut input), None, url_data)
+            .is_ok_and(|value| value.has_references())
+    }
+
     /// Returns the union of all flags in the expression. This is useful for
     /// container queries.
     pub fn cumulative_flags(&self) -> FeatureFlags {
@@ -751,6 +762,9 @@ impl QueryCondition {
             }
             if let Self::Feature(ref f) = condition {
                 result.insert(f.feature_flags())
+            }
+            if condition.is_unknown() {
+                result.insert(FeatureFlags::UNKNOWN);
             }
         });
         result

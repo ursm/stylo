@@ -38,6 +38,8 @@ pub enum FeatureType {
     Media,
     /// We're parsing a container feature.
     Container,
+    /// We're parsing a feature in the `scroll-state()` of a container query.
+    ScrollState,
 }
 
 impl FeatureType {
@@ -47,11 +49,12 @@ impl FeatureType {
         #[cfg(feature = "servo")]
         use crate::servo::media_features::MEDIA_FEATURES;
 
-        use crate::stylesheets::container_rule::CONTAINER_FEATURES;
+        use crate::stylesheets::container_rule::{CONTAINER_FEATURES, SCROLL_STATE_FEATURES};
 
         match *self {
             FeatureType::Media => &MEDIA_FEATURES,
             FeatureType::Container => &CONTAINER_FEATURES,
+            FeatureType::ScrollState => &SCROLL_STATE_FEATURES,
         }
     }
 
@@ -276,34 +279,7 @@ impl ToCss for QueryFeatureExpression {
         W: fmt::Write,
     {
         dest.write_char('(')?;
-
-        match self.kind {
-            QueryFeatureExpressionKind::Empty => self.write_name(dest)?,
-            QueryFeatureExpressionKind::Single(ref v)
-            | QueryFeatureExpressionKind::LegacyRange(_, ref v) => {
-                self.write_name(dest)?;
-                dest.write_str(": ")?;
-                v.to_css(dest, Some(self))?;
-            },
-            QueryFeatureExpressionKind::Range {
-                ref left,
-                ref right,
-            } => {
-                if let Some((ref op, ref val)) = left {
-                    val.to_css(dest, Some(self))?;
-                    dest.write_char(' ')?;
-                    op.to_css(dest)?;
-                    dest.write_char(' ')?;
-                }
-                self.write_name(dest)?;
-                if let Some((ref op, ref val)) = right {
-                    dest.write_char(' ')?;
-                    op.to_css(dest)?;
-                    dest.write_char(' ')?;
-                    val.to_css(dest, Some(self))?;
-                }
-            },
-        }
+        self.to_css_without_parens(dest)?;
         dest.write_char(')')
     }
 }
@@ -350,6 +326,41 @@ impl QueryFeatureExpression {
             feature_index,
             kind,
         }
+    }
+
+    /// Serializes the feature as it is within its parentheses.
+    pub fn to_css_without_parens<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+    where
+        W: fmt::Write,
+    {
+        match self.kind {
+            QueryFeatureExpressionKind::Empty => self.write_name(dest)?,
+            QueryFeatureExpressionKind::Single(ref v)
+            | QueryFeatureExpressionKind::LegacyRange(_, ref v) => {
+                self.write_name(dest)?;
+                dest.write_str(": ")?;
+                v.to_css(dest, Some(self))?;
+            },
+            QueryFeatureExpressionKind::Range {
+                ref left,
+                ref right,
+            } => {
+                if let Some((ref op, ref val)) = left {
+                    val.to_css(dest, Some(self))?;
+                    dest.write_char(' ')?;
+                    op.to_css(dest)?;
+                    dest.write_char(' ')?;
+                }
+                self.write_name(dest)?;
+                if let Some((ref op, ref val)) = right {
+                    dest.write_char(' ')?;
+                    op.to_css(dest)?;
+                    dest.write_char(' ')?;
+                    val.to_css(dest, Some(self))?;
+                }
+            },
+        }
+        Ok(())
     }
 
     fn write_name<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result

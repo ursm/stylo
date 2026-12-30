@@ -19,6 +19,7 @@ use crate::properties_and_values::value::{
     AllowComputationallyDependent, ComputedValue as ComputedRegisteredValue,
     SpecifiedValue as SpecifiedRegisteredValue,
 };
+use crate::str::starts_with_ignore_ascii_case;
 use crate::stylesheets::{CssRuleType, CustomMediaEvaluator, Origin, UrlExtraData};
 use crate::stylist::Stylist;
 use crate::values::{computed, AtomString, DashedIdent};
@@ -529,6 +530,52 @@ impl StyleFeaturePlain {
     }
 }
 
+/// https://drafts.csswg.org/css-conditional-5/#typedef-scroll-state-query
+#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
+pub enum ScrollStateQuery {
+    /// A feature by itself (`stuck: top`).
+    Feature(QueryFeatureExpression),
+    /// A combination of features, each in parentheses.
+    Condition(Box<QueryCondition>),
+}
+
+impl ScrollStateQuery {
+    fn parse<'i>(
+        context: &ParserContext,
+        input: &mut Parser<'i, '_>,
+        feature_type: FeatureType,
+    ) -> Result<Self, ParseError<'i>> {
+        if !static_prefs::pref!("layout.css.scroll-state.enabled")
+            || feature_type != FeatureType::Container
+        {
+            return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
+        }
+        if let Ok(feature) = input.try_parse(|input| {
+            QueryFeatureExpression::parse_in_parenthesis_block(
+                context,
+                input,
+                FeatureType::ScrollState,
+            )
+        }) {
+            return Ok(Self::Feature(feature));
+        }
+        QueryCondition::parse(context, input, FeatureType::ScrollState)
+            .map(|condition| Self::Condition(Box::new(condition)))
+    }
+}
+
+impl ToCss for ScrollStateQuery {
+    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+    where
+        W: fmt::Write,
+    {
+        match *self {
+            Self::Feature(ref f) => f.to_css_without_parens(dest),
+            Self::Condition(ref c) => c.to_css(dest),
+        }
+    }
+}
+
 /// A boolean value for a pref query.
 #[derive(
     Clone,
@@ -650,6 +697,8 @@ pub enum QueryCondition {
     InParens(Box<QueryCondition>),
     /// A <style> query.
     Style(StyleQuery),
+    /// A `scroll-state()` query.
+    ScrollState(ScrollStateQuery),
     /// A -moz-pref() query.
     MozPref(MozPrefFeature),
     /// [ <function-token> <any-value>? ) ] | [ ( <any-value>? ) ]
@@ -681,6 +730,11 @@ impl ToCss for QueryCondition {
             },
             QueryCondition::Style(ref c) => {
                 dest.write_str("style(")?;
+                c.to_css(dest)?;
+                dest.write_char(')')
+            },
+            QueryCondition::ScrollState(ref c) => {
+                dest.write_str("scroll-state(")?;
                 c.to_css(dest)?;
                 dest.write_char(')')
             },
@@ -730,7 +784,9 @@ impl QueryCondition {
             | Self::Feature(..)
             | Self::GeneralEnclosed(..)
             | Self::Style(..)
+            | Self::ScrollState(ScrollStateQuery::Feature(..))
             | Self::MozPref(..) => {},
+            Self::ScrollState(ScrollStateQuery::Condition(ref cond)) => cond.visit(visitor),
             Self::Not(ref cond) => cond.visit(visitor),
             Self::Operation(ref conds, _op) => {
                 for cond in conds.iter() {
@@ -752,6 +808,18 @@ impl QueryCondition {
             .is_ok_and(|value| value.has_references())
     }
 
+    /// Whether this is a `scroll-state()` query, or could be one once what it refers to is
+    /// substituted.
+    fn is_scroll_state(&self) -> bool {
+        match *self {
+            Self::ScrollState(..) => true,
+            Self::GeneralEnclosed(ref text, _) => {
+                starts_with_ignore_ascii_case(text, "scroll-state(")
+            },
+            _ => false,
+        }
+    }
+
     /// Returns the union of all flags in the expression. This is useful for
     /// container queries.
     pub fn cumulative_flags(&self) -> FeatureFlags {
@@ -762,6 +830,9 @@ impl QueryCondition {
             }
             if let Self::Feature(ref f) = condition {
                 result.insert(f.feature_flags())
+            }
+            if condition.is_scroll_state() {
+                result.insert(FeatureFlags::SCROLL_STATE);
             }
             if condition.is_unknown() {
                 result.insert(FeatureFlags::UNKNOWN);
@@ -848,6 +919,10 @@ impl QueryCondition {
             Self::InParens(ref c) => c.matches(context, custom, attribute_tracker),
             Self::Not(ref c) => !c.matches(context, custom, attribute_tracker),
             Self::Style(ref c) => c.matches(context, attribute_tracker),
+            Self::ScrollState(ScrollStateQuery::Feature(ref f)) => f.matches(context),
+            Self::ScrollState(ScrollStateQuery::Condition(ref c)) => {
+                c.matches(context, custom, attribute_tracker)
+            },
             Self::MozPref(ref c) => c.matches(context),
             Self::Operation(ref conditions, op) => {
                 debug_assert!(!conditions.is_empty(), "We never create an empty op");
@@ -975,6 +1050,14 @@ impl OperationParser for QueryCondition {
                         });
                         if let Some(query) = query {
                             return Ok(Self::Style(query));
+                        }
+                    },
+                    "scroll-state" => {
+                        let query = Self::try_parse_block(context, input, start, |input| {
+                            ScrollStateQuery::parse(context, input, feature_type)
+                        });
+                        if let Some(query) = query {
+                            return Ok(Self::ScrollState(query));
                         }
                     },
                     "-moz-pref" => {

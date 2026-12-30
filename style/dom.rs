@@ -16,6 +16,7 @@ use crate::properties::{AnimationDeclarations, ComputedValues, PropertyDeclarati
 use crate::selector_map::PrecomputedHashMap;
 use crate::selector_parser::{AttrValue, Lang, PseudoElement, RestyleDamage, SelectorImpl};
 use crate::shared_lock::{Locked, SharedRwLock};
+use crate::stylesheets::container_rule::ContainerScrollState;
 use crate::stylesheets::scope_rule::ImplicitScopeRoot;
 use crate::stylist::CascadeData;
 use crate::values::computed::{Display, TreeCountingResult};
@@ -1015,6 +1016,12 @@ pub trait TElement:
         &self,
         display: &Display,
     ) -> euclid::default::Size2D<Option<app_units::Au>>;
+
+    /// Returns what the element, a scroll-state query container, is as of the last snapshot of its
+    /// scroll state.
+    fn query_container_scroll_state(&self) -> ContainerScrollState {
+        ContainerScrollState::default()
+    }
 
     /// Returns true if the element has all of specified selector flags.
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool;

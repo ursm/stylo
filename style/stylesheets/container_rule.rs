@@ -9,7 +9,7 @@
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::derives::*;
 use crate::dom::{AttributeTracker, TElement};
-use crate::logical_geometry::{LogicalSize, WritingMode};
+use crate::logical_geometry::{LogicalSize, PhysicalSide, WritingMode};
 use crate::parser::ParserContext;
 use crate::properties::ComputedValues;
 use crate::queries::feature::{AllowsRanges, Evaluator, FeatureFlags, QueryFeatureDescription};
@@ -218,6 +218,12 @@ impl ContainerCondition {
             return TraversalResult::InProgress;
         }
 
+        if self.flags.contains(FeatureFlags::SCROLL_STATE)
+            && !container_type.intersects(ContainerType::SCROLL_STATE)
+        {
+            return TraversalResult::InProgress;
+        }
+
         // Filter by container-name.
         let container_name = box_style.clone_container_name();
         for filter_name in self.name.0.iter() {
@@ -227,11 +233,17 @@ impl ContainerCondition {
         }
 
         let size = potential_container.query_container_size(&box_style.clone_display());
+        let scroll_state = if self.flags.contains(FeatureFlags::SCROLL_STATE) {
+            potential_container.query_container_scroll_state()
+        } else {
+            ContainerScrollState::default()
+        };
         let style = style.to_arc();
         TraversalResult::Done(ContainerLookupResult {
             element: potential_container,
             info: ContainerInfo {
                 size,
+                scroll_state,
                 wm,
                 inherited_style: {
                     potential_container.traversal_parent().and_then(|parent| {
@@ -350,10 +362,60 @@ impl ContainerCondition {
     }
 }
 
+bitflags! {
+    /// Sides of a container.
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct ContainerSides: u8 {
+        /// The top one.
+        const TOP = 1 << 0;
+        /// The right one.
+        const RIGHT = 1 << 1;
+        /// The bottom one.
+        const BOTTOM = 1 << 2;
+        /// The left one.
+        const LEFT = 1 << 3;
+        /// Those across the horizontal axis.
+        const X = Self::LEFT.bits() | Self::RIGHT.bits();
+        /// Those across the vertical axis.
+        const Y = Self::TOP.bits() | Self::BOTTOM.bits();
+    }
+}
+
+impl From<PhysicalSide> for ContainerSides {
+    fn from(side: PhysicalSide) -> Self {
+        match side {
+            PhysicalSide::Top => Self::TOP,
+            PhysicalSide::Right => Self::RIGHT,
+            PhysicalSide::Bottom => Self::BOTTOM,
+            PhysicalSide::Left => Self::LEFT,
+        }
+    }
+}
+
+/// What the features of `scroll-state()` ask of a container.
+///
+/// https://drafts.csswg.org/css-conditional-5/#scroll-state-container
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ContainerScrollState {
+    /// The edges its sticky positioning keeps it inside of, shifted.
+    pub stuck: ContainerSides,
+    /// The edges past which it has something to scroll to.
+    pub scrollable: ContainerSides,
+    /// The edges its most recent relative scroll was towards.
+    pub scrolled: ContainerSides,
+    /// Whether it is the snap target of its scroll container horizontally…
+    pub snapped_x: bool,
+    /// …and vertically…
+    pub snapped_y: bool,
+    /// …and whether that scroll container's writing mode is a vertical one.
+    pub snapped_in_vertical: bool,
+}
+
 /// Information needed to evaluate an individual container query.
 #[derive(Clone)]
 pub struct ContainerInfo {
     size: Size2D<Option<Au>>,
+    scroll_state: ContainerScrollState,
     wm: WritingMode,
     inherited_style: Option<Arc<ComputedValues>>,
 }
@@ -412,6 +474,181 @@ fn eval_orientation(context: &Context, value: Option<Orientation>) -> KleeneValu
     };
     KleeneValue::from(Orientation::eval(size, value))
 }
+
+/// The values of the `stuck` feature.
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
+#[repr(u8)]
+#[allow(missing_docs)]
+pub enum StuckEdge {
+    None,
+    Top,
+    Right,
+    Bottom,
+    Left,
+    BlockStart,
+    InlineStart,
+    BlockEnd,
+    InlineEnd,
+}
+
+/// The values of the `scrollable` and `scrolled` features.
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
+#[repr(u8)]
+#[allow(missing_docs)]
+pub enum ScrollDirection {
+    None,
+    Top,
+    Right,
+    Bottom,
+    Left,
+    BlockStart,
+    InlineStart,
+    BlockEnd,
+    InlineEnd,
+    X,
+    Y,
+    Block,
+    Inline,
+}
+
+/// The values of the `snapped` feature.
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
+#[repr(u8)]
+#[allow(missing_docs)]
+pub enum SnappedAxis {
+    None,
+    X,
+    Y,
+    Block,
+    Inline,
+    Both,
+}
+
+impl From<StuckEdge> for ScrollDirection {
+    fn from(edge: StuckEdge) -> Self {
+        match edge {
+            StuckEdge::None => Self::None,
+            StuckEdge::Top => Self::Top,
+            StuckEdge::Right => Self::Right,
+            StuckEdge::Bottom => Self::Bottom,
+            StuckEdge::Left => Self::Left,
+            StuckEdge::BlockStart => Self::BlockStart,
+            StuckEdge::InlineStart => Self::InlineStart,
+            StuckEdge::BlockEnd => Self::BlockEnd,
+            StuckEdge::InlineEnd => Self::InlineEnd,
+        }
+    }
+}
+
+impl ScrollDirection {
+    /// Whether `sides`, of a container of writing mode `wm`, are what is asked: any at all, where
+    /// no value is.
+    fn eval(sides: ContainerSides, wm: WritingMode, value: Option<Self>) -> bool {
+        let (block, inline) = if wm.is_vertical() {
+            (ContainerSides::X, ContainerSides::Y)
+        } else {
+            (ContainerSides::Y, ContainerSides::X)
+        };
+        sides.intersects(match value {
+            None => ContainerSides::all(),
+            Some(Self::None) => return sides.is_empty(),
+            Some(Self::Top) => ContainerSides::TOP,
+            Some(Self::Right) => ContainerSides::RIGHT,
+            Some(Self::Bottom) => ContainerSides::BOTTOM,
+            Some(Self::Left) => ContainerSides::LEFT,
+            Some(Self::BlockStart) => wm.block_start_physical_side().into(),
+            Some(Self::InlineStart) => wm.inline_start_physical_side().into(),
+            Some(Self::BlockEnd) => wm.block_end_physical_side().into(),
+            Some(Self::InlineEnd) => wm.inline_end_physical_side().into(),
+            Some(Self::X) => ContainerSides::X,
+            Some(Self::Y) => ContainerSides::Y,
+            Some(Self::Block) => block,
+            Some(Self::Inline) => inline,
+        })
+    }
+}
+
+fn eval_stuck(context: &Context, value: Option<StuckEdge>) -> KleeneValue {
+    let Some(ref info) = context.container_info else {
+        return KleeneValue::Unknown;
+    };
+    KleeneValue::from(ScrollDirection::eval(
+        info.scroll_state.stuck,
+        info.wm,
+        value.map(Into::into),
+    ))
+}
+
+fn eval_scrollable(context: &Context, value: Option<ScrollDirection>) -> KleeneValue {
+    let Some(ref info) = context.container_info else {
+        return KleeneValue::Unknown;
+    };
+    KleeneValue::from(ScrollDirection::eval(
+        info.scroll_state.scrollable,
+        info.wm,
+        value,
+    ))
+}
+
+fn eval_scrolled(context: &Context, value: Option<ScrollDirection>) -> KleeneValue {
+    let Some(ref info) = context.container_info else {
+        return KleeneValue::Unknown;
+    };
+    KleeneValue::from(ScrollDirection::eval(
+        info.scroll_state.scrolled,
+        info.wm,
+        value,
+    ))
+}
+
+fn eval_snapped(context: &Context, value: Option<SnappedAxis>) -> KleeneValue {
+    let Some(ref info) = context.container_info else {
+        return KleeneValue::Unknown;
+    };
+    let ContainerScrollState {
+        snapped_x: x,
+        snapped_y: y,
+        snapped_in_vertical: vertical,
+        ..
+    } = info.scroll_state;
+    KleeneValue::from(match value {
+        None => x || y,
+        Some(SnappedAxis::None) => !x && !y,
+        Some(SnappedAxis::X) => x,
+        Some(SnappedAxis::Y) => y,
+        Some(SnappedAxis::Block) => if vertical { x } else { y },
+        Some(SnappedAxis::Inline) => if vertical { y } else { x },
+        Some(SnappedAxis::Both) => x && y,
+    })
+}
+
+/// https://drafts.csswg.org/css-conditional-5/#scroll-state-container
+pub static SCROLL_STATE_FEATURES: [QueryFeatureDescription; 4] = [
+    feature!(
+        atom!("stuck"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_stuck, StuckEdge),
+        FeatureFlags::SCROLL_STATE,
+    ),
+    feature!(
+        atom!("snapped"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_snapped, SnappedAxis),
+        FeatureFlags::SCROLL_STATE,
+    ),
+    feature!(
+        atom!("scrollable"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_scrollable, ScrollDirection),
+        FeatureFlags::SCROLL_STATE,
+    ),
+    feature!(
+        atom!("scrolled"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_scrolled, ScrollDirection),
+        FeatureFlags::SCROLL_STATE,
+    ),
+];
 
 /// https://drafts.csswg.org/css-contain-3/#container-features
 ///

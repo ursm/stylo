@@ -209,3 +209,7 @@ prefers-reduced-motion
 prefers-reduced-transparency
 scripting
 update
+stuck
+snapped
+scrollable
+scrolled

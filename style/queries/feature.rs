@@ -126,6 +126,8 @@ bitflags! {
         const STYLE = 1 << 7;
         /// The feature is one we don't know: no container is one for the query it is in.
         const UNKNOWN = 1 << 8;
+        /// The feature is one of a scroll-state container.
+        const SCROLL_STATE = 1 << 9;
     }
 }
 

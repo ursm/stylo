@@ -434,7 +434,9 @@ impl StyleFeaturePlain {
             };
         if registration.is_universal() {
             return match current_value {
-                Some(v) => v.as_universal().is_some_and(|v| v.css == css),
+                Some(v) => v
+                    .as_universal()
+                    .is_some_and(|v| v.css.trim_ascii_end() == css.trim_ascii_end()),
                 None => css.is_empty(),
             };
         }
@@ -451,6 +453,19 @@ impl StyleFeaturePlain {
         )
         .ok();
         computed.as_ref() == current_value
+    }
+
+    // Whether the value asked is the current one: what white space ends an unregistered one, which
+    // the fallback of a var() brings along, is no part of it.
+    fn is_same(
+        asked: Option<&ComputedRegisteredValue>,
+        current: Option<&ComputedRegisteredValue>,
+    ) -> bool {
+        let universal = |v: Option<&ComputedRegisteredValue>| v.and_then(|v| v.as_universal().cloned());
+        match (universal(asked), universal(current)) {
+            (Some(a), Some(b)) => a.css.trim_ascii_end() == b.css.trim_ascii_end(),
+            _ => asked == current,
+        }
     }
 
     fn matches(
@@ -484,8 +499,10 @@ impl StyleFeaturePlain {
                         current_value,
                     )
                 } else {
-                    custom_properties::compute_variable_value(&v, registration, ctx).as_ref()
-                        == current_value
+                    Self::is_same(
+                        custom_properties::compute_variable_value(&v, registration, ctx).as_ref(),
+                        current_value,
+                    )
                 }
             },
             StyleFeatureValue::Value(None) => current_value.is_some(),

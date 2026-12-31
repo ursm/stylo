@@ -89,6 +89,8 @@ pub enum PseudoElement {
     // (csim) `::-webkit-inner-spin-button`, the spinner of a number field, which pages have none of by its `appearance` or its
     // `display`: Chrome's, computed on request as `::picker-icon` is.
     InnerSpinButton,
+    // …and `::-webkit-slider-thumb`, the thumb of a range, whose width it is slid by.
+    WebkitSliderThumb,
 
     // (csim) The tree of a view transition (CSS View Transitions 1 §3.2): its root and, for each name captured, a group, the
     // pair of its images and those — each an element of the embedder's, matched by its name and its classes.
@@ -109,7 +111,7 @@ pub enum PseudoElement {
 }
 
 /// The count of all pseudo-elements. (`UnknownWebkit` last: its discriminant is the count less one.)
-pub const PSEUDO_COUNT: usize = 33;
+pub const PSEUDO_COUNT: usize = 34;
 
 /// (csim) `<pt-name-and-class-selector>` (CSS View Transitions 2 §4.4), `[ '*' | <custom-ident> ]? [ '.' <custom-ident> ]*`: the
 /// name None where any is meant — and the name and the classes a pseudo-element of the tree has.
@@ -235,6 +237,7 @@ impl ToCss for PseudoElement {
             Checkmark => "::checkmark",
             PickerIcon => "::picker-icon",
             InnerSpinButton => "::-webkit-inner-spin-button",
+            WebkitSliderThumb => "::-webkit-slider-thumb",
             Picker => "::picker(select)",
             ViewTransition => "::view-transition",
             UnknownWebkit(..)
@@ -461,6 +464,7 @@ impl PseudoElement {
             | PseudoElement::Checkmark
             | PseudoElement::PickerIcon
             | PseudoElement::InnerSpinButton
+            | PseudoElement::WebkitSliderThumb
             | PseudoElement::Picker
             | PseudoElement::ViewTransition
             | PseudoElement::ViewTransitionGroup(..)
@@ -990,6 +994,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "checkmark" => Checkmark,
             "picker-icon" => PickerIcon,
             "-webkit-inner-spin-button" => InnerSpinButton,
+            "-webkit-slider-thumb" => WebkitSliderThumb,
             "view-transition" => ViewTransition,
             "color-swatch" => ColorSwatch,
             "placeholder" => Placeholder,

@@ -548,13 +548,13 @@ impl FamilyName {
 
 impl FamilyName {
     /// (csim) Whether it is written as identifiers. A name that is one is, whether it was quoted or not, but for a
-    /// quoted one that is a keyword of `font-family`; one an escape would be in never is: Chrome and Firefox alike. Of
-    /// several words, on which the two part, it is as it was specified.
+    /// quoted one that is a keyword of `font-family` there; one an escape would be in never is: Chrome and Firefox alike.
+    /// (Theirs know no `emoji`, `fangsong` or `ui-serif`: a family of that name, quoted or not.) Of several words, on which the
+    /// two part, it is as it was specified.
     fn is_written_unquoted(&self) -> bool {
-        const KEYWORDS: [&str; 20] = [
-            "serif", "sans-serif", "cursive", "fantasy", "monospace", "system-ui", "emoji", "math", "fangsong",
-            "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "inherit", "initial", "unset", "revert",
-            "revert-layer", "revert-rule", "default",
+        const KEYWORDS: [&str; 15] = [
+            "serif", "sans-serif", "cursive", "fantasy", "monospace", "-moz-fixed", "system-ui", "math", "inherit",
+            "initial", "unset", "revert", "revert-layer", "revert-rule", "default",
         ];
         let plain = |word: &str| {
             let bytes = word.as_bytes();

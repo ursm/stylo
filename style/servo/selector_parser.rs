@@ -277,8 +277,18 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
 
     // `::picker(select):popover-open` is the open picker (HTML §15.5.16).
     // …and `:only-child` may follow one in a pseudo-element tree (CSS View Transitions 1 §3.1).
+    // …and `:hover` and the like a part of a control, `::-webkit-slider-thumb:hover`, one no more than named here too (Chrome,
+    // Firefox): it is in none of those states, as only an element-backed one is matched against them.
     fn accepts_state_pseudo_classes(&self) -> bool {
-        matches!(self, Self::Picker) || self.is_in_pseudo_element_tree()
+        matches!(
+            self,
+            Self::Picker
+                | Self::DetailsContent
+                | Self::FileSelectorButton
+                | Self::InnerSpinButton
+                | Self::WebkitSliderThumb
+                | Self::UnknownWebkit(_)
+        ) || self.is_in_pseudo_element_tree()
     }
 
     fn specificity_count(&self) -> u32 {

@@ -2433,6 +2433,10 @@ pub mod background {
                     clip = Some(background_clip::single_value::SpecifiedValue::from(origin));
                 }
             }
+            // The area of the borders goes with an origin at their edge, where none is given.
+            if origin.is_none() && clip.is_some_and(|clip| clip.has_border_area()) {
+                origin = Some(background_origin::single_value::SpecifiedValue::BorderBox);
+            }
             if let Some(position) = position {
                 background_position_x.push(position.horizontal);
                 background_position_y.push(position.vertical);
@@ -2569,7 +2573,9 @@ pub mod background {
                 }
 
                 if *origin != Origin::PaddingBox || *clip != Clip::BorderBox {
-                    writer.item(origin)?;
+                    if *origin != Origin::BorderBox || !clip.has_border_area() {
+                        writer.item(origin)?;
+                    }
                     if *clip != From::from(*origin) {
                         writer.item(clip)?;
                     }

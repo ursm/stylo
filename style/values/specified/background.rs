@@ -213,11 +213,15 @@ pub enum BackgroundClip {
     ViewBox,
     #[value_info(skip)]
     NoClip,
-    // TODO: text and border-area are supposed to combine in backgrounds-4...
     Text,
     #[parse(condition = "background_clip_border_area_enabled")]
     #[value_info(skip)]
     BorderArea,
+    /// `border-area || text`: the one keyword after the other, which `parse_for_background` puts together.
+    #[css(keyword = "border-area text")]
+    #[value_info(skip)]
+    #[typed(skip)]
+    BorderAreaText,
 }
 
 bitflags! {
@@ -231,6 +235,16 @@ bitflags! {
 }
 
 impl BackgroundClip {
+    /// Whether it clips to the area the borders are painted in.
+    pub fn has_border_area(&self) -> bool {
+        matches!(*self, Self::BorderArea | Self::BorderAreaText)
+    }
+
+    /// Whether it clips to the text.
+    pub fn has_text(&self) -> bool {
+        matches!(*self, Self::Text | Self::BorderAreaText)
+    }
+
     fn validity(&self) -> ClipValidity {
         match *self {
             Self::BorderBox => ClipValidity::BOTH,
@@ -242,6 +256,7 @@ impl BackgroundClip {
             Self::NoClip => ClipValidity::MASK,
             Self::Text => ClipValidity::BACKGROUND,
             Self::BorderArea => ClipValidity::BACKGROUND,
+            Self::BorderAreaText => ClipValidity::BACKGROUND,
         }
     }
 
@@ -254,7 +269,16 @@ impl BackgroundClip {
         if !clip.validity().intersects(ClipValidity::BACKGROUND) {
             return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
         }
-        Ok(clip)
+        let other = match clip {
+            Self::Text => Self::BorderArea,
+            Self::BorderArea => Self::Text,
+            _ => return Ok(clip),
+        };
+        let both = input.try_parse(|input| match Self::parse(context, input) {
+            Ok(next) if next == other => Ok(()),
+            _ => Err(()),
+        });
+        Ok(if both.is_ok() { Self::BorderAreaText } else { clip })
     }
 
     /// Parse the value of the `mask-clip` property.

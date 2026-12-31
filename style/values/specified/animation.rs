@@ -591,7 +591,7 @@ impl TimelineName {
     ToShmem,
 )]
 #[repr(C)]
-pub struct TimelineIdent(DashedIdent);
+pub struct TimelineIdent(pub DashedIdent);
 
 impl TimelineIdent {
     /// Returns the `none` value.

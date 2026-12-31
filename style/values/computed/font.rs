@@ -733,7 +733,7 @@ impl Parse for SingleFontFamily {
             //  The keywords ‘initial’ and ‘default’ are reserved for future use
             //  and must also be quoted when used as font names.
             //  UAs must not consider these keywords as matching the <family-name> type."
-            "inherit" | "initial" | "unset" | "revert" | "default" => true,
+            "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "revert-rule" | "default" => true,
             _ => false,
         };
 

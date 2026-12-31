@@ -2573,13 +2573,11 @@ pub mod font {
     pub use crate::properties::generated::shorthands::font::*;
 
     use super::*;
-    #[cfg(feature = "gecko")]
-    use crate::properties::longhands::font_variant_emoji;
     use crate::properties::longhands::{
         font_family, font_feature_settings, font_kerning, font_language_override, font_optical_sizing,
         font_size, font_size_adjust, font_stretch, font_style, font_variant_alternates,
-        font_variant_caps, font_variant_east_asian, font_variant_ligatures, font_variant_numeric,
-        font_variant_position, font_variation_settings, font_weight,
+        font_variant_caps, font_variant_east_asian, font_variant_emoji, font_variant_ligatures,
+        font_variant_numeric, font_variant_position, font_variation_settings, font_weight,
     };
     use crate::values::specified::font::{
         FontFamily, FontSize, FontStretch, FontStretchKeyword, FontStyle, FontWeight, LineHeight,
@@ -2608,7 +2606,6 @@ pub mod font {
                 font_size_adjust: font_size_adjust::get_initial_specified_value(),
                 font_variant_alternates: font_variant_alternates::get_initial_specified_value(),
                 font_variant_east_asian: font_variant_east_asian::get_initial_specified_value(),
-                #[cfg(feature = "gecko")]
                 font_variant_emoji: font_variant_emoji::get_initial_specified_value(),
                 font_variant_ligatures: font_variant_ligatures::get_initial_specified_value(),
                 font_variant_numeric: font_variant_numeric::get_initial_specified_value(),
@@ -2683,7 +2680,6 @@ pub mod font {
             font_size_adjust: font_size_adjust::get_initial_specified_value(),
             font_variant_alternates: font_variant_alternates::get_initial_specified_value(),
             font_variant_east_asian: font_variant_east_asian::get_initial_specified_value(),
-            #[cfg(feature = "gecko")]
             font_variant_emoji: font_variant_emoji::get_initial_specified_value(),
             font_variant_ligatures: font_variant_ligatures::get_initial_specified_value(),
             font_variant_numeric: font_variant_numeric::get_initial_specified_value(),
@@ -2718,14 +2714,10 @@ pub mod font {
                     return Ok(());
                 }
             }
-            #[cfg(feature = "gecko")]
-            if let Some(v) = self.font_variant_emoji {
-                if v != &font_variant_emoji::get_initial_specified_value() {
-                    return Ok(());
-                }
-            }
-
             if self.font_kerning != &font_kerning::get_initial_specified_value() {
+                return Ok(());
+            }
+            if self.font_variant_emoji != &font_variant_emoji::get_initial_specified_value() {
                 return Ok(());
             }
             if self.font_language_override != &font_language_override::get_initial_specified_value()
@@ -2886,10 +2878,8 @@ pub mod font_variant {
     pub use crate::properties::generated::shorthands::font_variant::*;
 
     use super::*;
-    #[cfg(feature = "gecko")]
-    use crate::properties::longhands::font_variant_emoji;
     use crate::properties::longhands::{
-        font_variant_alternates, font_variant_caps, font_variant_east_asian,
+        font_variant_alternates, font_variant_caps, font_variant_east_asian, font_variant_emoji,
         font_variant_ligatures, font_variant_numeric, font_variant_position,
     };
     use crate::values::specified::FontVariantLigatures;
@@ -2904,7 +2894,6 @@ pub mod font_variant {
         let mut numeric = None;
         let mut east_asian = None;
         let mut position = None;
-        #[cfg(feature = "gecko")]
         let mut emoji = None;
 
         if input
@@ -2935,7 +2924,6 @@ pub mod font_variant {
                 try_parse_one!(context, input, numeric, font_variant_numeric::parse);
                 try_parse_one!(context, input, east_asian, font_variant_east_asian::parse);
                 try_parse_one!(context, input, position, font_variant_position::parse);
-                #[cfg(feature = "gecko")]
                 try_parse_one!(context, input, emoji, font_variant_emoji::parse);
                 parsed -= 1;
                 break;
@@ -2946,8 +2934,7 @@ pub mod font_variant {
             }
         }
 
-        #[cfg(feature = "gecko")]
-        return Ok(expanded! {
+        Ok(expanded! {
             font_variant_ligatures: unwrap_or_initial!(font_variant_ligatures, ligatures),
             font_variant_caps: unwrap_or_initial!(font_variant_caps, caps),
             font_variant_alternates: unwrap_or_initial!(font_variant_alternates, alternates),
@@ -2955,16 +2942,7 @@ pub mod font_variant {
             font_variant_east_asian: unwrap_or_initial!(font_variant_east_asian, east_asian),
             font_variant_position: unwrap_or_initial!(font_variant_position, position),
             font_variant_emoji: unwrap_or_initial!(font_variant_emoji, emoji),
-        });
-        #[cfg(feature = "servo")]
-        return Ok(expanded! {
-            font_variant_alternates: unwrap_or_initial!(font_variant_alternates, alternates),
-            font_variant_caps: unwrap_or_initial!(font_variant_caps, caps),
-            font_variant_east_asian: unwrap_or_initial!(font_variant_east_asian, east_asian),
-            font_variant_ligatures: unwrap_or_initial!(font_variant_ligatures, ligatures),
-            font_variant_numeric: unwrap_or_initial!(font_variant_numeric, numeric),
-            font_variant_position: unwrap_or_initial!(font_variant_position, position),
-        });
+        })
     }
 
     impl<'a> ToCss for LonghandsToSerialize<'a> {
@@ -2975,10 +2953,7 @@ pub mod font_variant {
         {
             let has_none_ligatures = self.font_variant_ligatures == &FontVariantLigatures::NONE;
 
-            #[cfg(feature = "gecko")]
             const TOTAL_SUBPROPS: usize = 7;
-            #[cfg(feature = "servo")]
-            const TOTAL_SUBPROPS: usize = 6;
             let mut nb_normals = 0;
             macro_rules! count_normal {
                 ($e: expr, $p: ident) => {
@@ -2996,14 +2971,7 @@ pub mod font_variant {
             count_normal!(font_variant_numeric);
             count_normal!(font_variant_east_asian);
             count_normal!(font_variant_position);
-            #[cfg(feature = "gecko")]
-            if let Some(value) = self.font_variant_emoji {
-                if value == &font_variant_emoji::get_initial_specified_value() {
-                    nb_normals += 1;
-                }
-            } else {
-                nb_normals += 1;
-            }
+            count_normal!(font_variant_emoji);
 
             if nb_normals == TOTAL_SUBPROPS {
                 return dest.write_str("normal");
@@ -3033,10 +3001,7 @@ pub mod font_variant {
             write!(font_variant_numeric);
             write!(font_variant_east_asian);
             write!(font_variant_position);
-            #[cfg(feature = "gecko")]
-            if let Some(v) = self.font_variant_emoji {
-                write!(v, font_variant_emoji);
-            }
+            write!(font_variant_emoji);
             Ok(())
         }
     }

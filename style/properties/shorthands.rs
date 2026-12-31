@@ -1817,6 +1817,7 @@ fn timeline_to_css<W>(
     name: &[specified::TimelineName],
     axes: &[specified::ScrollAxis],
     dest: &mut CssWriter<W>,
+    mut rest: impl FnMut(usize, &mut CssWriter<W>) -> fmt::Result,
 ) -> fmt::Result
 where
     W: fmt::Write,
@@ -1833,6 +1834,7 @@ where
             dest.write_char(' ')?;
             axis.to_css(dest)?;
         }
+        rest(i, dest)?;
     }
     Ok(())
 }
@@ -1874,6 +1876,7 @@ pub mod scroll_timeline {
                 &self.scroll_timeline_name.0,
                 &self.scroll_timeline_axis.0,
                 dest,
+                |_, _| Ok(()),
             )
         }
     }
@@ -1883,20 +1886,28 @@ pub mod view_timeline {
     pub use crate::properties::generated::shorthands::view_timeline::*;
 
     use super::*;
-    use crate::properties::longhands::{view_timeline_axis, view_timeline_name};
+    use crate::properties::longhands::{view_timeline_axis, view_timeline_inset, view_timeline_name};
 
+    // `[ <'view-timeline-name'> [ <'view-timeline-axis'> || <'view-timeline-inset'> ]? ]#`
     pub fn parse_value<'i>(
         context: &ParserContext,
         input: &mut Parser<'i, '_>,
     ) -> Result<Longhands, ParseError<'i>> {
         let mut names = Vec::with_capacity(1);
         let mut axes = Vec::with_capacity(1);
+        let mut insets = Vec::with_capacity(1);
         input.parse_comma_separated(|input| {
             let name = view_timeline_name::single_value::parse(context, input)?;
-            let axis = input.try_parse(|i| view_timeline_axis::single_value::parse(context, i));
+            let parse_axis = |i: &mut Parser<'i, '_>| view_timeline_axis::single_value::parse(context, i);
+            let mut axis = input.try_parse(parse_axis).ok();
+            let inset = input.try_parse(|i| view_timeline_inset::single_value::parse(context, i)).ok();
+            if axis.is_none() {
+                axis = input.try_parse(parse_axis).ok();
+            }
 
             names.push(name);
             axes.push(axis.unwrap_or_default());
+            insets.push(inset.unwrap_or_default());
 
             Ok(())
         })?;
@@ -1904,6 +1915,7 @@ pub mod view_timeline {
         Ok(expanded! {
             view_timeline_name: view_timeline_name::SpecifiedValue(names.into()),
             view_timeline_axis: view_timeline_axis::SpecifiedValue(axes.into()),
+            view_timeline_inset: view_timeline_inset::SpecifiedValue(insets.into()),
         })
     }
 
@@ -1912,7 +1924,17 @@ pub mod view_timeline {
         where
             W: fmt::Write,
         {
-            super::timeline_to_css(&self.view_timeline_name.0, &self.view_timeline_axis.0, dest)
+            let insets = &self.view_timeline_inset.0;
+            if insets.len() != self.view_timeline_name.0.len() {
+                return Ok(());
+            }
+            super::timeline_to_css(&self.view_timeline_name.0, &self.view_timeline_axis.0, dest, |i, dest| {
+                if insets[i] == Default::default() {
+                    return Ok(());
+                }
+                dest.write_char(' ')?;
+                insets[i].to_css(dest)
+            })
         }
     }
 }

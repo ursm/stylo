@@ -1998,14 +1998,13 @@ impl Overflow {
     pub fn is_scrollable(&self) -> bool {
         matches!(*self, Self::Hidden | Self::Scroll | Self::Auto)
     }
-    /// Convert the value to a scrollable value if it's not already scrollable.
-    /// This maps `visible` to `auto` and `clip` to `hidden`.
+    /// (csim) What the value computes to beside a scrollable one in the other axis:
+    /// `auto` for `visible`, itself for any other.
     #[inline]
-    pub fn to_scrollable(&self) -> Self {
+    pub fn beside_scrollable(&self) -> Self {
         match *self {
-            Self::Hidden | Self::Scroll | Self::Auto => *self,
+            Self::Hidden | Self::Scroll | Self::Auto | Self::Clip => *self,
             Self::Visible => Self::Auto,
-            Self::Clip => Self::Hidden,
         }
     }
 }

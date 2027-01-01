@@ -104,6 +104,15 @@ pub enum PseudoElement {
     // `::highlight(*)`, which any is.
     Highlight(Option<Atom>),
 
+    // (csim) The other highlights of CSS Pseudo-Elements 4 §3.3, computed on request, which the embedder draws none of.
+    TargetText,
+    SearchText,
+    SpellingError,
+    GrammarError,
+
+    // (csim) `::cue`, a media element's cues (WebVTT §8.2.1), which the embedder computes no style of.
+    Cue,
+
     // (csim) A `::-webkit-` pseudo-element no specification defines, which parses — a selector naming one is valid and
     // matches nothing, so the rest of its list still applies — as Gecko's does (CSS Selectors 4 §3.6.2 / Compat).
     // Never styled: the stylist discards a selector naming one.
@@ -111,7 +120,7 @@ pub enum PseudoElement {
 }
 
 /// The count of all pseudo-elements. (`UnknownWebkit` last: its discriminant is the count less one.)
-pub const PSEUDO_COUNT: usize = 34;
+pub const PSEUDO_COUNT: usize = 39;
 
 /// (csim) `<pt-name-and-class-selector>` (CSS View Transitions 2 §4.4), `[ '*' | <custom-ident> ]? [ '.' <custom-ident> ]*`: the
 /// name None where any is meant — and the name and the classes a pseudo-element of the tree has.
@@ -240,6 +249,11 @@ impl ToCss for PseudoElement {
             WebkitSliderThumb => "::-webkit-slider-thumb",
             Picker => "::picker(select)",
             ViewTransition => "::view-transition",
+            TargetText => "::target-text",
+            SearchText => "::search-text",
+            SpellingError => "::spelling-error",
+            GrammarError => "::grammar-error",
+            Cue => "::cue",
             UnknownWebkit(..)
             | Highlight(..)
             | ViewTransitionGroup(..)
@@ -465,6 +479,11 @@ impl PseudoElement {
             | PseudoElement::Selection
             | PseudoElement::FirstLine
             | PseudoElement::Highlight(..)
+            | PseudoElement::TargetText
+            | PseudoElement::SearchText
+            | PseudoElement::SpellingError
+            | PseudoElement::GrammarError
+            | PseudoElement::Cue
             | PseudoElement::UnknownWebkit(..)
             | PseudoElement::ColorSwatch
             | PseudoElement::FileSelectorButton
@@ -516,7 +535,7 @@ impl PseudoElement {
                 PropertyFlags::APPLIES_TO_MARKER
             },
             PseudoElement::Placeholder => PropertyFlags::APPLIES_TO_PLACEHOLDER,
-            PseudoElement::Selection | PseudoElement::Highlight(..) => PropertyFlags::APPLIES_TO_HIGHLIGHT,
+            _ if self.inherits_as_a_highlight() => PropertyFlags::APPLIES_TO_HIGHLIGHT,
             _ => return None,
         })
     }
@@ -545,13 +564,15 @@ impl PseudoElement {
     /// not (CSS Pseudo-Elements 4 §3.5, the highlight pseudo-elements).
     #[inline]
     pub fn inherits_as_a_highlight(&self) -> bool {
-        self.is_selection() || self.is_highlight()
+        self.is_selection()
+            || self.is_highlight()
+            || matches!(self, Self::TargetText | Self::SearchText | Self::SpellingError | Self::GrammarError)
     }
 
     /// Whether this pseudo-element is the ::target-text pseudo.
     #[inline]
     pub fn is_target_text(&self) -> bool {
-        false
+        *self == Self::TargetText
     }
 
     /// Whether this is a highlight pseudo-element that is styled lazily during
@@ -607,6 +628,9 @@ pub enum NonTSPseudoClass {
     AnyLink,
     Autofill,
     Buffering,
+    // (csim) The time-dimensional pseudo-classes of a cue's spoken or not yet spoken parts (Selectors 4 §11): no element's.
+    Past,
+    Future,
     Checked,
     /// The :state` pseudo-class.
     CustomState(CustomState),
@@ -712,6 +736,8 @@ impl ToCss for NonTSPseudoClass {
             Self::AnyLink => ":any-link",
             Self::Autofill => ":autofill",
             Self::Buffering => ":buffering",
+            Self::Past => ":past",
+            Self::Future => ":future",
             Self::Checked => ":checked",
             Self::CustomState(ref state) => {
                 dest.write_str(":state(")?;
@@ -779,6 +805,7 @@ impl NonTSPseudoClass {
             Self::AnyLink => ElementState::VISITED_OR_UNVISITED,
             Self::Autofill => ElementState::AUTOFILL,
             Self::Buffering => ElementState::BUFFERING,
+            Self::Past | Self::Future => ElementState::empty(),
             Self::Checked => ElementState::CHECKED,
             Self::Default => ElementState::DEFAULT,
             Self::Defined => ElementState::DEFINED,
@@ -916,6 +943,8 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "any-link" => NonTSPseudoClass::AnyLink,
             "autofill" | "-webkit-autofill" => NonTSPseudoClass::Autofill,
             "buffering" => NonTSPseudoClass::Buffering,
+            "past" => NonTSPseudoClass::Past,
+            "future" => NonTSPseudoClass::Future,
             "checked" => NonTSPseudoClass::Checked,
             "default" => NonTSPseudoClass::Default,
             "defined" => NonTSPseudoClass::Defined,
@@ -1023,6 +1052,11 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "details-content" => DetailsContent,
             "checkmark" => Checkmark,
             "picker-icon" => PickerIcon,
+            "target-text" => TargetText,
+            "search-text" => SearchText,
+            "spelling-error" => SpellingError,
+            "grammar-error" => GrammarError,
+            "cue" => Cue,
             "-webkit-inner-spin-button" => InnerSpinButton,
             "-webkit-slider-thumb" => WebkitSliderThumb,
             "view-transition" => ViewTransition,

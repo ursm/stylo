@@ -91,20 +91,14 @@ impl TimingFunction {
             })
             .unwrap_or(StepPosition::End);
 
-        // TODO(Bug 2037743) - Enable calc()-expressions that can only be resolved at
-        // computed value time (due to relative lengths, sibling-index(), etc.).
-        let num_steps = match steps.resolve() {
-            Some(v) => v,
-            None => return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError)),
-        };
-
         // jump-none accepts a positive integer greater than 1.
         // FIXME(emilio): The spec asks us to avoid rejecting it at parse
         // time except until computed value time.
         //
         // It's not totally clear it's worth it though, and no other browser
         // does this.
-        if position == StepPosition::JumpNone && num_steps <= 1 {
+        // (csim) …but a calc() that only a computed value resolves, which is clamped then (`computed_steps`).
+        if position == StepPosition::JumpNone && steps.resolve().is_some_and(|steps| steps <= 1) {
             return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
         }
         Ok(GenericTimingFunction::Steps(steps, position))
@@ -182,6 +176,11 @@ impl TimingFunction {
     }
 }
 
+// (csim) The intervals `steps()` has, in the range its position leaves them: a positive number, more than 1 for `jump-none`.
+fn computed_steps(steps: i32, position: StepPosition) -> i32 {
+    steps.max(if position == StepPosition::JumpNone { 2 } else { 1 })
+}
+
 // We need this for converting the specified TimingFunction into computed TimingFunction without
 // Context (for some FFIs in glue.rs). In fact, we don't really need Context to get the computed
 // value of TimingFunction.
@@ -190,8 +189,8 @@ impl TimingFunction {
     pub fn to_computed_value_without_context(&self) -> ComputedTimingFunction {
         match &self {
             GenericTimingFunction::Steps(steps, pos) => {
-                // Resolvable value was enforced at parse time
-                GenericTimingFunction::Steps(steps.resolve().unwrap(), *pos)
+                // (csim) A count that needs the context is the least there may be here.
+                GenericTimingFunction::Steps(computed_steps(steps.resolve().unwrap_or(1), *pos), *pos)
             },
             GenericTimingFunction::CubicBezier { x1, y1, x2, y2 } => {
                 // Resolvable value was enforced at parse time
@@ -213,7 +212,11 @@ impl TimingFunction {
 
 impl ToComputedValue for TimingFunction {
     type ComputedValue = ComputedTimingFunction;
-    fn to_computed_value(&self, _: &Context) -> Self::ComputedValue {
+    fn to_computed_value(&self, context: &Context) -> Self::ComputedValue {
+        if let GenericTimingFunction::Steps(steps, position) = self {
+            let steps = computed_steps(steps.to_computed_value(context), *position);
+            return GenericTimingFunction::Steps(steps, *position);
+        }
         self.to_computed_value_without_context()
     }
 

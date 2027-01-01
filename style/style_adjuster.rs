@@ -445,9 +445,9 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
 
     /// CSS overflow-x and overflow-y require some fixup as well in some cases.
     /// https://drafts.csswg.org/css-overflow-3/#overflow-properties
-    /// "Computed value: as specified, except with `visible`/`clip` computing to
-    /// `auto`/`hidden` (respectively) if one of `overflow-x` or `overflow-y` is
-    /// neither `visible` nor `clip`."
+    /// (csim) "if the other axis specifies a scrollable value, a specified value of
+    /// visible computes to auto": a `clip` beside one clips all the same, the box a
+    /// single-axis scroll container.
     fn adjust_for_overflow(&mut self) {
         let overflow_x = self.style.get_box().clone_overflow_x();
         let overflow_y = self.style.get_box().clone_overflow_y();
@@ -457,8 +457,8 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
 
         if overflow_x.is_scrollable() != overflow_y.is_scrollable() {
             let box_style = self.style.mutate_box();
-            box_style.set_overflow_x(overflow_x.to_scrollable());
-            box_style.set_overflow_y(overflow_y.to_scrollable());
+            box_style.set_overflow_x(overflow_x.beside_scrollable());
+            box_style.set_overflow_y(overflow_y.beside_scrollable());
         }
     }
 

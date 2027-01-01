@@ -26,7 +26,7 @@ use cssparser::{
 use dom::{DocumentState, ElementState};
 use rustc_hash::FxHashMap;
 use selectors::attr::{AttrSelectorOperation, CaseSensitivity, NamespaceConstraint};
-use selectors::parser::SelectorParseErrorKind;
+use selectors::parser::{ParseRelative, SelectorList, SelectorParseErrorKind};
 use selectors::visitor::SelectorVisitor;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
@@ -110,8 +110,9 @@ pub enum PseudoElement {
     SpellingError,
     GrammarError,
 
-    // (csim) `::cue`, a media element's cues (WebVTT §8.2.1), which the embedder computes no style of.
-    Cue,
+    // (csim) `::cue`, a media element's cues (WebVTT §8.2.1), which the embedder computes no style of — and `::cue(<selector>)`,
+    // what in one the selector, here as its text, matches.
+    Cue(Option<Atom>),
 
     // (csim) A `::-webkit-` pseudo-element no specification defines, which parses — a selector naming one is valid and
     // matches nothing, so the rest of its list still applies — as Gecko's does (CSS Selectors 4 §3.6.2 / Compat).
@@ -202,6 +203,13 @@ impl ToCss for PseudoElement {
             dest.write_str("::-webkit-")?;
             return serialize_atom_identifier(name, dest);
         }
+        if let Cue(ref selector) = *self {
+            dest.write_str("::cue")?;
+            return match *selector {
+                Some(ref selector) => write!(dest, "({selector})"),
+                None => Ok(()),
+            };
+        }
         if let Highlight(ref name) = *self {
             dest.write_str("::highlight(")?;
             match *name {
@@ -253,8 +261,8 @@ impl ToCss for PseudoElement {
             SearchText => "::search-text",
             SpellingError => "::spelling-error",
             GrammarError => "::grammar-error",
-            Cue => "::cue",
             UnknownWebkit(..)
+            | Cue(..)
             | Highlight(..)
             | ViewTransitionGroup(..)
             | ViewTransitionImagePair(..)
@@ -483,7 +491,7 @@ impl PseudoElement {
             | PseudoElement::SearchText
             | PseudoElement::SpellingError
             | PseudoElement::GrammarError
-            | PseudoElement::Cue
+            | PseudoElement::Cue(..)
             | PseudoElement::UnknownWebkit(..)
             | PseudoElement::ColorSwatch
             | PseudoElement::FileSelectorButton
@@ -1056,7 +1064,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "search-text" => SearchText,
             "spelling-error" => SpellingError,
             "grammar-error" => GrammarError,
-            "cue" => Cue,
+            "cue" => Cue(None),
             "-webkit-inner-spin-button" => InnerSpinButton,
             "-webkit-slider-thumb" => WebkitSliderThumb,
             "view-transition" => ViewTransition,
@@ -1138,6 +1146,14 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
         if name.eq_ignore_ascii_case("picker") {
             arguments.expect_ident_matching("select")?;
             return Ok(PseudoElement::Picker);
+        }
+        // (…compound selectors alone, of what is no element of the page: no pseudo-element, which a combinator comes before)
+        if name.eq_ignore_ascii_case("cue") {
+            let selectors = SelectorList::parse(self, arguments, ParseRelative::No)?;
+            if selectors.slice().iter().any(|s| s.iter_raw_match_order().any(|c| c.is_combinator())) {
+                return Err(arguments.new_custom_error(SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name)));
+            }
+            return Ok(PseudoElement::Cue(Some(Atom::from(selectors.to_css_string()))));
         }
         Ok(match_ignore_ascii_case! { &name,
             "view-transition-group" => PseudoElement::ViewTransitionGroup(PtNameAndClassSelector::parse(arguments)?),

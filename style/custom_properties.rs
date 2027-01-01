@@ -1369,22 +1369,21 @@ fn parse_declaration_value_block<'i, 't>(
     Ok((first_token_type, last_token_type))
 }
 
-/// Parse <attr-type> = type( <syntax> ) | raw-string | number | <attr-unit>.
-/// https://drafts.csswg.org/css-values-5/#attr-notation
-/// Whether an argument, up to the comma that ends it, has a substitution function, or is in braces whole.
+/// Whether an argument, up to the comma that ends it, has a substitution function, or is in braces whole, with something in
+/// them.
 fn is_late_argument<'i, 't>(input: &mut Parser<'i, 't>) -> bool {
     fn has_any<'i, 't>(input: &mut Parser<'i, 't>) -> bool {
         while let Ok(token) = input.next() {
             let is_block = match *token {
-                Token::Function(ref name) => {
-                    if SubstitutionFunctionKind::from_ident(name).is_ok() {
-                        return true;
-                    }
-                    true
+                Token::Function(ref name)
+                    if SubstitutionFunctionKind::from_ident(name).is_ok() =>
+                {
+                    return true;
                 },
-                Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => {
-                    true
-                },
+                Token::Function(..)
+                | Token::ParenthesisBlock
+                | Token::SquareBracketBlock
+                | Token::CurlyBracketBlock => true,
                 _ => false,
             };
             if is_block
@@ -1402,7 +1401,15 @@ fn is_late_argument<'i, 't>(input: &mut Parser<'i, 't>) -> bool {
         .parse_until_before(Delimiter::Comma, |input| {
             let start = input.state();
             let is_block = matches!(input.next(), Ok(Token::CurlyBracketBlock));
-            let found = is_block && input.is_exhausted();
+            let holds_any = is_block
+                && input
+                    .parse_nested_block(|input| {
+                        let holds_any = !input.is_exhausted();
+                        while input.next().is_ok() {}
+                        Ok::<_, ParseError<'i>>(holds_any)
+                    })
+                    .unwrap_or(false);
+            let found = holds_any && input.is_exhausted();
             input.reset(&start);
             let found = found || has_any(input);
             while input.next().is_ok() {}
@@ -1467,6 +1474,8 @@ fn parse_substituted_argument(css: &str) -> Option<(Name, AttributeType)> {
     parsed.ok()
 }
 
+/// Parse <attr-type> = type( <syntax> ) | raw-string | number | <attr-unit>.
+/// https://drafts.csswg.org/css-values-5/#attr-notation
 fn parse_attr_type<'i, 't>(input: &mut Parser<'i, 't>) -> AttributeType {
     input
         .try_parse(|input| {
@@ -1808,7 +1817,7 @@ fn do_substitute_chunk<'a>(
     computed_context: &computed::Context,
     references: &'a [SubstitutionFunctionReference],
     attribute_tracker: &mut AttributeTracker,
-    seen: &mut SmallVec<[&'a Name; 8]>,
+    seen: &mut SmallVec<[(SubstitutionFunctionKind, &'a Name); 8]>,
     mut attr_taint: Option<&mut AttrTaint>,
 ) -> Result<Substitution<'a>, ()> {
     if start == end {
@@ -1898,7 +1907,7 @@ fn substitute_one_reference<'a>(
     stylist: &Stylist,
     computed_context: &computed::Context,
     attribute_tracker: &mut AttributeTracker,
-    seen: &mut SmallVec<[&'a Name; 8]>,
+    seen: &mut SmallVec<[(SubstitutionFunctionKind, &'a Name); 8]>,
 ) -> Result<Substitution<'a>, ()> {
     let simple_attr_subst = |s: &str| {
         Some(Substitution::new(
@@ -1920,12 +1929,12 @@ fn substitute_one_reference<'a>(
                 // may not have gotten to this variable yet).
                 Some(v) => match v.as_universal() {
                     Some(u) if u.has_references() => {
-                        if seen.contains(&&reference.name) {
+                        if seen.contains(&(SubstitutionFunctionKind::Var, &reference.name)) {
                             // Cycle: the primary is guaranteed-invalid, so fall through to the
                             // fallback (if any), like any other invalid primary.
                             None
                         } else {
-                            seen.push(&reference.name);
+                            seen.push((SubstitutionFunctionKind::Var, &reference.name));
                             let result = substitute_internal(
                                 u,
                                 substitution_functions,
@@ -2021,15 +2030,32 @@ fn substitute_one_reference<'a>(
                             // TODO: This means chained attr() references will not work reliably in
                             // container style queries:
                             // https://bugzilla.mozilla.org/show_bug.cgi?id=2028861
-                            // (…nor is the attribute there that an argument names which was substituted
-                            // just now)
-                            if computed_context.in_container_query || late.is_some() {
+                            if computed_context.in_container_query {
                                 attr
                             } else {
-                                substitution_functions
-                                    .get_attr(&reference.name)
-                                    .map(|v| v.to_variable_value())?
-                                    .css
+                                let known = substitution_functions
+                                    .get_attr(name)
+                                    .filter(|_| late.is_none());
+                                // (…nor is the attribute there that an argument names which was substituted
+                                // just now, or that such a one refers to)
+                                let is_late = late.is_some()
+                                    || seen.iter().any(|(kind, _)| {
+                                        *kind == SubstitutionFunctionKind::Attr
+                                    });
+                                match known {
+                                    Some(v) => v.to_variable_value().css,
+                                    None if is_late => substitute_attribute(
+                                        &attr,
+                                        name,
+                                        url_data,
+                                        substitution_functions,
+                                        stylist,
+                                        computed_context,
+                                        attribute_tracker,
+                                        seen,
+                                    )?,
+                                    None => return None,
+                                }
                             }
                         } else {
                             attr
@@ -2106,6 +2132,37 @@ fn substitute_one_reference<'a>(
     )
 }
 
+/// The value `attr` of the attribute `name` with its own substitution functions replaced, or none where that is no valid value
+/// or the attribute refers to itself.
+fn substitute_attribute(
+    attr: &str,
+    name: &Name,
+    url_data: &UrlExtraData,
+    substitution_functions: &ComputedSubstitutionFunctions,
+    stylist: &Stylist,
+    computed_context: &computed::Context,
+    attribute_tracker: &mut AttributeTracker,
+    seen: &[(SubstitutionFunctionKind, &Name)],
+) -> Option<String> {
+    let this = (SubstitutionFunctionKind::Attr, name);
+    if seen.contains(&this) {
+        return None;
+    }
+    let mut input = ParserInput::new(attr);
+    let value = VariableValue::parse(&mut Parser::new(&mut input), None, url_data).ok()?;
+    let mut seen = seen.iter().copied().chain(std::iter::once(this)).collect();
+    let substitution = substitute_internal(
+        &value,
+        substitution_functions,
+        stylist,
+        computed_context,
+        attribute_tracker,
+        &mut seen,
+        /* attr_taint */ None,
+    );
+    Some(substitution.ok()?.css.into_owned())
+}
+
 /// Replace `var()`, `env()`, and `attr()` functions. Return `Err(..)` for invalid at computed time.
 fn substitute_internal<'a>(
     variable_value: &'a VariableValue,
@@ -2113,7 +2170,7 @@ fn substitute_internal<'a>(
     stylist: &Stylist,
     computed_context: &computed::Context,
     attribute_tracker: &mut AttributeTracker,
-    seen: &mut SmallVec<[&'a Name; 8]>,
+    seen: &mut SmallVec<[(SubstitutionFunctionKind, &'a Name); 8]>,
     mut attr_taint: Option<&mut AttrTaint>,
 ) -> Result<Substitution<'a>, ()> {
     do_substitute_chunk(

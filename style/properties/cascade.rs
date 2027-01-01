@@ -2091,7 +2091,19 @@ impl<'a> Cascade<'a> {
         }
         self.may_have_custom_property_cycles = true;
 
-        for next in &refs.refs {
+        // (…those in an argument that is substituted first too, and in its fallback)
+        let mut refs_stack: SmallVec<[&References; 4]> = smallvec::smallvec![refs];
+        let all = std::iter::from_fn(move || {
+            let refs = refs_stack.pop()?;
+            for next in &refs.refs {
+                if let Some(argument) = next.late_argument() {
+                    refs_stack.push(&argument.references);
+                    refs_stack.extend(next.fallback.as_ref().map(|fallback| &fallback.references));
+                }
+            }
+            Some(&refs.refs)
+        });
+        for next in all.flatten() {
             if !next.is_attr_with_type() || !self.seen.custom.attr.insert(&next.name) {
                 // Only type() can have nested references, so we don't need to eagerly look at
                 // others.

@@ -2329,6 +2329,15 @@ fn substitute_all(
         while let Some(refs) = refs_stack.pop() {
             *non_custom_references |= refs.flags;
             for next in &refs.refs {
+                if let Some(argument) = next.late_argument() {
+                    // (…which attribute it is, and whether its fallback is used, isn't known yet)
+                    refs_stack.push(&argument.references);
+                    if let Some(ref fallback) = next.fallback {
+                        refs_stack.push(&fallback.references);
+                    }
+                    continue;
+                }
+
                 if next.substitution_kind == SubstitutionFunctionKind::Env {
                     // env() doesn't reference custom properties, so it never participates in
                     // cycles; its fallback is used only when the environment doesn't provide

@@ -715,6 +715,21 @@ enum AttributeType {
 pub struct AttributeData {
     kind: AttributeType,
     namespace: ParsedNamespace,
+    /// What the name and the type are in, where they are in braces or have substitution functions of their own, and are
+    /// parsed once those are substituted: "arbitrary substitution functions" take them wherever they take an argument.
+    /// https://drafts.csswg.org/css-values-5/#substitute-arbitrary-substitution-function
+    argument: Option<Box<LateArgument>>,
+}
+
+/// The first argument of an attr() that is parsed at computed value time.
+#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
+pub struct LateArgument {
+    start: usize,
+    end: usize,
+    first_token_type: TokenSerializationType,
+    last_token_type: TokenSerializationType,
+    /// The substitution functions in it.
+    pub references: References,
 }
 
 /// For a CSS string, the range, counted in bytes, that is attr()-tainted.
@@ -806,6 +821,11 @@ impl SubstitutionFunctionReference {
     pub fn is_attr_with_type(&self) -> bool {
         self.substitution_kind == SubstitutionFunctionKind::Attr
             && matches!(self.attribute_data.kind, AttributeType::Type(..))
+    }
+
+    /// The argument that is to be substituted before the function can say what it names.
+    pub fn late_argument(&self) -> Option<&LateArgument> {
+        self.attribute_data.argument.as_deref()
     }
 }
 
@@ -1159,7 +1179,19 @@ fn parse_declaration_value_block<'i, 't>(
                     let mut input_end_position = None;
                     let fallback = input.parse_nested_block(|input| {
                         let mut namespace = ParsedNamespace::Known(Namespace::default());
-                        if substitution_kind == SubstitutionFunctionKind::Attr {
+                        let argument = if substitution_kind == SubstitutionFunctionKind::Attr
+                            && is_late_argument(input)
+                        {
+                            Some(Box::new(parse_late_argument(
+                                input,
+                                input_start,
+                                namespaces,
+                                missing_closing_characters,
+                            )?))
+                        } else {
+                            None
+                        };
+                        if substitution_kind == SubstitutionFunctionKind::Attr && argument.is_none() {
                             if let Some(namespaces) = namespaces {
                                 if let Ok(ns) = input
                                     .try_parse(|input| ParsedNamespace::parse(namespaces, input))
@@ -1179,8 +1211,10 @@ fn parse_declaration_value_block<'i, 't>(
                         }
                         // TODO(emilio): For env() this should be <custom-ident> per spec, but no other browser does
                         // that, see https://github.com/w3c/csswg-drafts/issues/3262.
-                        let name = input.expect_ident()?;
-                        let name =
+                        let name = if argument.is_some() {
+                            Atom::default()
+                        } else {
+                            let name = input.expect_ident()?;
                             Atom::from(if substitution_kind == SubstitutionFunctionKind::Var {
                                 match parse_name(name.as_ref()) {
                                     Ok(name) => name,
@@ -1193,9 +1227,11 @@ fn parse_declaration_value_block<'i, 't>(
                                 }
                             } else {
                                 name.as_ref()
-                            });
+                            })
+                        };
 
                         let attribute_kind = if substitution_kind == SubstitutionFunctionKind::Attr
+                            && argument.is_none()
                         {
                             parse_attr_type(input)
                         } else {
@@ -1219,6 +1255,7 @@ fn parse_declaration_value_block<'i, 't>(
                             attribute_data: AttributeData {
                                 kind: attribute_kind,
                                 namespace,
+                                argument,
                             },
                             substitution_kind: substitution_kind.clone(),
                         });
@@ -1281,6 +1318,9 @@ fn parse_declaration_value_block<'i, 't>(
                     if let Some(ref fb) = reference.fallback {
                         references.flags |= fb.references.flags;
                     }
+                    if let Some(argument) = reference.late_argument() {
+                        references.flags |= argument.references.flags;
+                    }
                 } else {
                     nested!(")");
                 }
@@ -1331,6 +1371,102 @@ fn parse_declaration_value_block<'i, 't>(
 
 /// Parse <attr-type> = type( <syntax> ) | raw-string | number | <attr-unit>.
 /// https://drafts.csswg.org/css-values-5/#attr-notation
+/// Whether an argument, up to the comma that ends it, has a substitution function, or is in braces whole.
+fn is_late_argument<'i, 't>(input: &mut Parser<'i, 't>) -> bool {
+    fn has_any<'i, 't>(input: &mut Parser<'i, 't>) -> bool {
+        while let Ok(token) = input.next() {
+            let is_block = match *token {
+                Token::Function(ref name) => {
+                    if SubstitutionFunctionKind::from_ident(name).is_ok() {
+                        return true;
+                    }
+                    true
+                },
+                Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => {
+                    true
+                },
+                _ => false,
+            };
+            if is_block
+                && input
+                    .parse_nested_block(|input| Ok::<_, ParseError<'i>>(has_any(input)))
+                    .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+        false
+    }
+    let state = input.state();
+    let found = input
+        .parse_until_before(Delimiter::Comma, |input| {
+            let start = input.state();
+            let is_block = matches!(input.next(), Ok(Token::CurlyBracketBlock));
+            let found = is_block && input.is_exhausted();
+            input.reset(&start);
+            let found = found || has_any(input);
+            while input.next().is_ok() {}
+            Ok::<_, ParseError<'i>>(found)
+        })
+        .unwrap_or(false);
+    input.reset(&state);
+    found
+}
+
+fn parse_late_argument<'i, 't>(
+    input: &mut Parser<'i, 't>,
+    input_start: SourcePosition,
+    namespaces: Option<&FxHashMap<Prefix, Namespace>>,
+    missing_closing_characters: &mut String,
+) -> Result<LateArgument, ParseError<'i>> {
+    input.skip_whitespace();
+    let mut references = References::default();
+    let start = input.position().byte_index() - input_start.byte_index();
+    let (first_token_type, last_token_type) =
+        input.parse_until_before(Delimiter::Comma, |input| {
+            parse_declaration_value(
+                input,
+                input_start,
+                namespaces,
+                &mut references,
+                missing_closing_characters,
+            )
+        })?;
+    Ok(LateArgument {
+        start,
+        // (…what the end of the input left open is closed after it)
+        end: input.position().byte_index() - input_start.byte_index()
+            + missing_closing_characters.len(),
+        first_token_type,
+        last_token_type,
+        references,
+    })
+}
+
+/// The name and the type an attr() has once its argument is substituted, or none where that is neither.
+fn parse_substituted_argument(css: &str) -> Option<(Name, AttributeType)> {
+    let mut input = ParserInput::new(css);
+    let mut input = Parser::new(&mut input);
+    fn parse<'i, 't>(
+        input: &mut Parser<'i, 't>,
+    ) -> Result<(Name, AttributeType), ParseError<'i>> {
+        Ok((
+            Name::from(input.expect_ident()?.as_ref()),
+            parse_attr_type(input),
+        ))
+    }
+    let is_in_braces = input
+        .try_parse(|input| input.expect_curly_bracket_block())
+        .is_ok();
+    let parsed = if is_in_braces {
+        input.parse_nested_block(parse)
+    } else {
+        parse(&mut input)
+    };
+    input.expect_exhausted().ok()?;
+    parsed.ok()
+}
+
 fn parse_attr_type<'i, 't>(input: &mut Parser<'i, 't>) -> AttributeType {
     input
         .try_parse(|input| {
@@ -1825,11 +1961,40 @@ fn substitute_one_reference<'a>(
                 .map(|v| Substitution::from_value(v, /* attr_tainted */ false))
         },
         // https://drafts.csswg.org/css-values-5/#attr-substitution
-        SubstitutionFunctionKind::Attr => {
+        SubstitutionFunctionKind::Attr => 'attr: {
+            let late = match reference.late_argument() {
+                Some(argument) => {
+                    let substituted = do_substitute_chunk(
+                        css,
+                        argument.start,
+                        argument.end,
+                        argument.first_token_type,
+                        argument.last_token_type,
+                        url_data,
+                        substitution_functions,
+                        stylist,
+                        computed_context,
+                        &argument.references.refs,
+                        attribute_tracker,
+                        seen,
+                        /* attr_taint */ None,
+                    );
+                    let parsed = substituted.ok().and_then(|s| parse_substituted_argument(&s.css));
+                    if parsed.is_none() {
+                        break 'attr None;
+                    }
+                    parsed
+                },
+                None => None,
+            };
+            let (name, kind) = match late {
+                Some((ref name, ref kind)) => (name, kind),
+                None => (&reference.name, &reference.attribute_data.kind),
+            };
             #[cfg(feature = "gecko")]
-            let local_name = LocalName::cast(&reference.name);
+            let local_name = LocalName::cast(name);
             #[cfg(feature = "servo")]
-            let local_name = LocalName::from(reference.name.as_ref());
+            let local_name = LocalName::from(name.as_ref());
             let namespace = match reference.attribute_data.namespace {
                 ParsedNamespace::Known(ref ns) => Some(ns),
                 ParsedNamespace::Unknown => None,
@@ -1841,7 +2006,7 @@ fn substitute_one_reference<'a>(
                         // Special case when fallback and <attr-type> are omitted.
                         // See FAILURE: https://drafts.csswg.org/css-values-5/#attr-substitution
                         if reference.fallback.is_none()
-                            && reference.attribute_data.kind == AttributeType::None
+                            && *kind == AttributeType::None
                         {
                             simple_attr_subst("")
                         } else {
@@ -1849,14 +2014,16 @@ fn substitute_one_reference<'a>(
                         }
                     },
                     |attr| {
-                        let attr = if let AttributeType::Type(_) = &reference.attribute_data.kind {
+                        let attr = if let AttributeType::Type(_) = kind {
                             // If we're evaluating a container query, we haven't run the cascade
                             // and populated substitution_functions.attributes, so we can't do the
                             // get_attr() lookup here.
                             // TODO: This means chained attr() references will not work reliably in
                             // container style queries:
                             // https://bugzilla.mozilla.org/show_bug.cgi?id=2028861
-                            if computed_context.in_container_query {
+                            // (…nor is the attribute there that an argument names which was substituted
+                            // just now)
+                            if computed_context.in_container_query || late.is_some() {
                                 attr
                             } else {
                                 substitution_functions
@@ -1869,7 +2036,7 @@ fn substitute_one_reference<'a>(
                         };
                         let mut input = ParserInput::new(&attr);
                         let mut parser = Parser::new(&mut input);
-                        match &reference.attribute_data.kind {
+                        match kind {
                             AttributeType::Unit(unit) => {
                                 let css = {
                                     // Verify that attribute data is a <number-token>.

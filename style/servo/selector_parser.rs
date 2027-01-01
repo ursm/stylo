@@ -293,6 +293,20 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
         )
     }
 
+    // A `::cue` of anything is none of a part's (Chrome, Firefox).
+    fn valid_after_part_like(&self) -> bool {
+        !matches!(self, Self::Cue(Some(_)))
+    }
+
+    // `::before::marker`, of one that is a list item.
+    fn valid_after_before_or_after(&self) -> bool {
+        matches!(self, Self::Marker)
+    }
+
+    fn is_before_or_after(&self) -> bool {
+        matches!(self, Self::Before | Self::After)
+    }
+
     fn parses_as_element_backed(&self) -> bool {
         matches!(self, Self::DetailsContent | Self::Picker)
     }
@@ -1147,12 +1161,9 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             arguments.expect_ident_matching("select")?;
             return Ok(PseudoElement::Picker);
         }
-        // (…compound selectors alone, of what is no element of the page: no pseudo-element, which a combinator comes before)
+        // (…of what is no element of the page)
         if name.eq_ignore_ascii_case("cue") {
-            let selectors = SelectorList::parse(self, arguments, ParseRelative::No)?;
-            if selectors.slice().iter().any(|s| s.iter_raw_match_order().any(|c| c.is_combinator())) {
-                return Err(arguments.new_custom_error(SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name)));
-            }
+            let selectors = SelectorList::parse_compounds(self, arguments)?;
             return Ok(PseudoElement::Cue(Some(Atom::from(selectors.to_css_string()))));
         }
         Ok(match_ignore_ascii_case! { &name,

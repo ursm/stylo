@@ -1963,7 +1963,7 @@ impl<'a> Cascade<'a> {
         // `--foo: 1em; zoom: calc(var(--foo) * 30px / 2em);`
         let references = match id {
             LonghandId::FontSize => ReferenceFlags::FONT_UNITS,
-            LonghandId::LineHeight => ReferenceFlags::LH_UNITS | ReferenceFlags::FONT_UNITS,
+            LonghandId::LineHeight => ReferenceFlags::LH_UNITS,
             LonghandId::ColorScheme => ReferenceFlags::COLOR_SCHEME,
             _ => return,
         };

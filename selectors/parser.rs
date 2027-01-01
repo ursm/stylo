@@ -47,6 +47,11 @@ pub trait PseudoElement: Sized + ToCss {
         false
     }
 
+    /// (csim) Whether this pseudo-element is valid after a ::part() or an element-backed pseudo.
+    fn valid_after_part_like(&self) -> bool {
+        true
+    }
+
     /// Whether this pseudo-element is valid when directly after a ::before/::after pseudo.
     fn valid_after_before_or_after(&self) -> bool {
         false
@@ -563,6 +568,26 @@ impl<Impl: SelectorImpl> SelectorList<Impl> {
             SelectorParsingState::empty(),
             ForgivingParsing::Yes,
             parse_relative,
+        )
+    }
+
+    /// (csim) Parses the compound selectors a functional pseudo-element takes: no combinator, no pseudo-element and no
+    /// relative selector, in a pseudo-class of one either.
+    pub fn parse_compounds<'i, 't, P>(
+        parser: &P,
+        input: &mut CssParser<'i, 't>,
+    ) -> Result<Self, ParseError<'i, P::Error>>
+    where
+        P: Parser<'i, Impl = Impl>,
+    {
+        Self::parse_with_state(
+            parser,
+            input,
+            SelectorParsingState::DISALLOW_COMBINATORS
+                | SelectorParsingState::DISALLOW_PSEUDOS
+                | SelectorParsingState::DISALLOW_RELATIVE_SELECTOR,
+            ForgivingParsing::No,
+            ParseRelative::No,
         )
     }
 
@@ -3679,6 +3704,12 @@ where
 
                 if state.intersects(SelectorParsingState::AFTER_BEFORE_OR_AFTER_PSEUDO)
                     && !pseudo_element.valid_after_before_or_after()
+                {
+                    return Err(input.new_custom_error(SelectorParseErrorKind::InvalidState));
+                }
+
+                if state.intersects(SelectorParsingState::AFTER_PART_LIKE)
+                    && !pseudo_element.valid_after_part_like()
                 {
                     return Err(input.new_custom_error(SelectorParseErrorKind::InvalidState));
                 }

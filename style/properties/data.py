@@ -697,6 +697,7 @@ class Longhand(Property):
                 "FontVariantEastAsian",
                 "FontVariantLigatures",
                 "FontVariantNumeric",
+                "FlexWrap",
                 "GridAutoFlow",
                 "ImageDecoding",
                 "ImageRendering",

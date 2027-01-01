@@ -1702,6 +1702,85 @@ impl ToCss for GridAutoFlow {
     }
 }
 
+/// The `flex-wrap` property: `nowrap | [ wrap | wrap-reverse ] || balance`.
+///
+/// https://drafts.csswg.org/css-flexbox-2/#flex-wrap-property
+#[allow(missing_docs)]
+#[repr(u8)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    MallocSizeOf,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToAnimatedValue,
+    ToComputedValue,
+    ToCss,
+    ToResolvedValue,
+    ToShmem,
+    ToTyped,
+)]
+pub enum FlexWrap {
+    Nowrap,
+    Wrap,
+    WrapReverse,
+    /// `wrap` and `balance`, in the shortest form.
+    Balance,
+    #[css(keyword = "wrap-reverse balance")]
+    WrapReverseBalance,
+}
+
+impl FlexWrap {
+    /// Whether the lines are stacked from the cross-end side.
+    pub fn is_reverse(self) -> bool {
+        matches!(self, Self::WrapReverse | Self::WrapReverseBalance)
+    }
+
+    /// Whether the items are balanced across the lines.
+    pub fn is_balanced(self) -> bool {
+        matches!(self, Self::Balance | Self::WrapReverseBalance)
+    }
+}
+
+impl Parse for FlexWrap {
+    fn parse<'i, 't>(
+        _context: &ParserContext,
+        input: &mut Parser<'i, 't>,
+    ) -> Result<Self, ParseError<'i>> {
+        fn stacking<'i, 't>(input: &mut Parser<'i, 't>) -> Result<bool, ParseError<'i>> {
+            Ok(try_match_ident_ignore_ascii_case! { input,
+                "wrap" => false,
+                "wrap-reverse" => true,
+            })
+        }
+        if input
+            .try_parse(|i| i.expect_ident_matching("nowrap"))
+            .is_ok()
+        {
+            return Ok(Self::Nowrap);
+        }
+        let mut reverse = input.try_parse(stacking).ok();
+        let balance = input
+            .try_parse(|i| i.expect_ident_matching("balance"))
+            .is_ok();
+        if reverse.is_none() {
+            reverse = if balance {
+                input.try_parse(stacking).ok()
+            } else {
+                Some(stacking(input)?)
+            };
+        }
+        Ok(match (reverse.unwrap_or(false), balance) {
+            (false, false) => Self::Wrap,
+            (true, false) => Self::WrapReverse,
+            (false, true) => Self::Balance,
+            (true, true) => Self::WrapReverseBalance,
+        })
+    }
+}
+
 #[repr(u8)]
 #[derive(
     Clone,

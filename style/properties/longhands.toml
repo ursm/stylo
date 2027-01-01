@@ -4059,13 +4059,22 @@ servo_restyle_damage = "rebuild_box"
 keyword = { values = ["row", "row-reverse", "column", "column-reverse"] }
 
 [flex-wrap]
+type = "FlexWrap"
+initial = "computed::FlexWrap::Nowrap"
 struct = "position"
 spec = "https://drafts.csswg.org/css-flexbox/#flex-wrap-property"
 animation_type = "discrete"
 affects = "layout"
 extra_prefixes = ["webkit"]
 servo_restyle_damage = "rebuild_box"
-keyword = { values = ["nowrap", "wrap", "wrap-reverse"] }
+
+[flex-line-count]
+type = "PositiveInteger"
+initial = "computed::PositiveInteger::from(1)"
+struct = "position"
+spec = "https://drafts.csswg.org/css-flexbox-2/#flex-line-count-property"
+affects = "layout"
+servo_restyle_damage = "rebuild_box"
 
 [box-sizing]
 struct = "position"

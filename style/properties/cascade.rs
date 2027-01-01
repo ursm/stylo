@@ -9,8 +9,8 @@ use crate::color::AbsoluteColor;
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::TreeCountingCaches;
 use crate::custom_properties::{
-    get_attr_value_for_cycle_resolution, handle_invalid_at_computed_value_time,
-    remove_and_insert_initial_value, substitute_references_if_needed_and_apply,
+    get_attr_value_for_cycle_resolution, handle_invalid_at_computed_value_time, late_attribute,
+    remove_and_insert_initial_value, substitute_references_if_needed_and_apply, AttributeType,
     ComputedCustomProperties, ComputedSubstitutionFunctions, Name, NonCustomReferenceMap,
     ReferenceFlags, References, SingleNonCustomReference, SubstitutionFunctionKind, VariableValue,
 };
@@ -1949,9 +1949,6 @@ impl<'a> Cascade<'a> {
         // values, which we need to track to support chained references and detect cycles.
         if refs.flags.intersects(ReferenceFlags::ATTR) {
             self.update_attributes_map(context, value, attribute_tracker);
-            if !refs.flags.intersects(ReferenceFlags::VAR) {
-                return;
-            }
         }
 
         // The non-custom node(s) this property feeds. We don't try to figure out here which
@@ -2091,15 +2088,13 @@ impl<'a> Cascade<'a> {
         }
         self.may_have_custom_property_cycles = true;
 
-        // (…those in an argument that is substituted first too, and in its fallback)
+        // (…those in an argument that is substituted first too, and in a fallback)
         let mut refs_stack: SmallVec<[&References; 4]> = smallvec::smallvec![refs];
         let all = std::iter::from_fn(move || {
             let refs = refs_stack.pop()?;
             for next in &refs.refs {
-                if let Some(argument) = next.late_argument() {
-                    refs_stack.push(&argument.references);
-                    refs_stack.extend(next.fallback.as_ref().map(|fallback| &fallback.references));
-                }
+                refs_stack.extend(next.late_argument().map(|argument| &argument.references));
+                refs_stack.extend(next.fallback.as_ref().map(|fallback| &fallback.references));
             }
             Some(&refs.refs)
         });
@@ -2313,7 +2308,7 @@ fn substitute_all(
         }
     }
 
-    /// Traverse the references in `root` (the value of a custom property or of a non-custom
+    /// Traverse the references in `root`, those of `value` or of a part of it (the value of a custom property or of a non-custom
     /// property feeding a `NonCustom` node), creating graph edges to the referenced substitution
     /// functions and updating `lowlink`/`self_ref` accordingly.
     ///
@@ -2325,8 +2320,8 @@ fn substitute_all(
     /// We need to bubble up non custom references from unregistered properties.
     fn visit_value_references<'a, 'b, 'c, 'd>(
         var: &VarType,
+        value: &VariableValue,
         root: &References,
-        url_data: &UrlExtraData,
         index: usize,
         references_from_non_custom_properties: &NonCustomReferenceMap<Vec<Arc<UnparsedValue>>>,
         context: &mut Context<'a, 'b, 'c, 'd>,
@@ -2335,20 +2330,47 @@ fn substitute_all(
         attribute_tracker: &mut AttributeTracker,
         non_custom_references: &mut ReferenceFlags,
     ) {
+        let url_data = &value.url_data;
         // FIXME: Maybe avoid visiting the same var twice if not needed?
         let mut refs_stack = SmallVec::<[&References; 5]>::new();
         refs_stack.push(root);
         while let Some(refs) = refs_stack.pop() {
             *non_custom_references |= refs.flags;
             for next in &refs.refs {
-                if let Some(argument) = next.late_argument() {
-                    // (…which attribute it is, and whether its fallback is used, isn't known yet)
-                    refs_stack.push(&argument.references);
-                    if let Some(ref fallback) = next.fallback {
-                        refs_stack.push(&fallback.references);
-                    }
-                    continue;
-                }
+                // (…what names the attribute resolved first)
+                let late = match next.late_argument() {
+                    Some(argument) => {
+                        visit_value_references(
+                            var,
+                            value,
+                            &argument.references,
+                            index,
+                            references_from_non_custom_properties,
+                            context,
+                            lowlink,
+                            self_ref,
+                            attribute_tracker,
+                            non_custom_references,
+                        );
+                        let named = late_attribute(
+                            next,
+                            value,
+                            context.stylist,
+                            context.computed_context,
+                            attribute_tracker,
+                        );
+                        if named.is_none() {
+                            refs_stack.extend(next.fallback.as_ref().map(|f| &f.references));
+                            continue;
+                        }
+                        named
+                    },
+                    None => None,
+                };
+                let (name, has_type) = match late {
+                    Some((ref name, ref kind)) => (name, matches!(kind, AttributeType::Type(..))),
+                    None => (&next.name, next.is_attr_with_type()),
+                };
 
                 if next.substitution_kind == SubstitutionFunctionKind::Env {
                     // env() doesn't reference custom properties, so it never participates in
@@ -2370,21 +2392,22 @@ fn substitute_all(
                 let next_var = if next.substitution_kind == SubstitutionFunctionKind::Attr {
                     // An type()-less attr() within attr(... type()) can still have nested
                     // references.
-                    let can_chain = next.is_attr_with_type() || matches!(var, VarType::Attr(..));
+                    let can_chain = has_type || matches!(var, VarType::Attr(..));
                     if !can_chain {
                         continue;
                     }
-                    if context.map().get_attr(&next.name).is_none() {
+                    // (…but for one found invalid, which stays so)
+                    if context.map().attributes.get(name).is_none() {
                         if let Ok(val) = get_attr_value_for_cycle_resolution(
-                            &next.name,
+                            name,
                             &next.attribute_data,
                             url_data,
                             attribute_tracker,
                         ) {
-                            context.map_mut().insert_attr(&next.name, val);
+                            context.map_mut().insert_attr(name, val);
                         }
                     }
-                    VarType::Attr(next.name.clone())
+                    VarType::Attr(name.clone())
                 } else {
                     VarType::Custom(next.name.clone())
                 };
@@ -2408,7 +2431,7 @@ fn substitute_all(
                             context.stylist.get_custom_property_registration(&next.name);
                         context.map().get_var(registration, &next.name)
                     },
-                    SubstitutionFunctionKind::Attr => context.map().get_attr(&next.name),
+                    SubstitutionFunctionKind::Attr => context.map().get_attr(name),
                     SubstitutionFunctionKind::Env => unreachable!("Handled above"),
                 };
                 // The primary is guaranteed-invalid if it's absent from the map, or still
@@ -2593,8 +2616,8 @@ fn substitute_all(
             // Visit the references in this value...
             visit_value_references(
                 &var,
+                v,
                 &v.references,
-                &v.url_data,
                 index,
                 references_from_non_custom_properties,
                 context,
@@ -2653,8 +2676,8 @@ fn substitute_all(
                     let value = &value.variable_value;
                     visit_value_references(
                         &var,
+                        value,
                         &value.references,
-                        &value.url_data,
                         index,
                         references_from_non_custom_properties,
                         context,

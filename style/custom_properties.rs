@@ -702,7 +702,7 @@ impl ComputedSubstitutionFunctions {
 }
 
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem, Parse)]
-enum AttributeType {
+pub enum AttributeType {
     Invalid,
     None,
     RawString,
@@ -1501,6 +1501,54 @@ fn parse_attr_type<'i, 't>(input: &mut Parser<'i, 't>) -> AttributeType {
         .unwrap_or(AttributeType::None)
 }
 
+/// The attribute that `reference`, an attr() of `value`, names by what is substituted in it, and the type it has for that.
+pub fn late_attribute(
+    reference: &SubstitutionFunctionReference,
+    value: &VariableValue,
+    stylist: &Stylist,
+    computed_context: &computed::Context,
+    attribute_tracker: &mut AttributeTracker,
+) -> Option<(Name, AttributeType)> {
+    substitute_late_argument(
+        reference.late_argument()?,
+        &value.css,
+        &value.url_data,
+        &computed_context.builder.substitution_functions,
+        stylist,
+        computed_context,
+        attribute_tracker,
+        &mut Resolving::default(),
+    )
+}
+
+fn substitute_late_argument(
+    argument: &LateArgument,
+    css: &str,
+    url_data: &UrlExtraData,
+    substitution_functions: &ComputedSubstitutionFunctions,
+    stylist: &Stylist,
+    computed_context: &computed::Context,
+    attribute_tracker: &mut AttributeTracker,
+    resolving: &mut Resolving,
+) -> Option<(Name, AttributeType)> {
+    let substituted = do_substitute_chunk(
+        css,
+        argument.start,
+        argument.end,
+        argument.first_token_type,
+        argument.last_token_type,
+        url_data,
+        substitution_functions,
+        stylist,
+        computed_context,
+        &argument.references.refs,
+        attribute_tracker,
+        resolving,
+        /* attr_taint */ None,
+    );
+    parse_substituted_argument(&substituted.ok()?.css)
+}
+
 /// Attribute values may reference other substitution functions we may need to process.
 /// See step 6: https://drafts.csswg.org/css-values-5/#attr-substitution
 pub fn get_attr_value_for_cycle_resolution(
@@ -1591,7 +1639,7 @@ pub fn substitute_references_if_needed_and_apply(
 
     let url_data = &value.url_data;
     let mut resolving = Resolving::default();
-    resolving.names.push((kind, Namespace::default(), name.clone()));
+    resolving.guard(kind, &Namespace::default(), name);
     let substitution = substitute_internal(
         value,
         &context.builder.substitution_functions,
@@ -1602,7 +1650,8 @@ pub fn substitute_references_if_needed_and_apply(
         None,
     );
 
-    let Ok(substitution) = substitution else {
+    let is_cyclic = resolving.unguard();
+    let Some(substitution) = substitution.ok().filter(|_| !is_cyclic) else {
         if is_var {
             handle_invalid_at_computed_value_time(name, registration, context);
         } else {
@@ -1931,7 +1980,8 @@ fn substitute_one_reference<'a>(
                 // may not have gotten to this variable yet).
                 Some(v) => match v.as_universal() {
                     Some(u) if u.has_references() => {
-                        if !resolving.enter(SubstitutionFunctionKind::Var, &Namespace::default(), &reference.name) {
+                        let kind = SubstitutionFunctionKind::Var;
+                        if !resolving.guard(kind, &Namespace::default(), &reference.name) {
                             None
                         } else {
                             let result = substitute_internal(
@@ -1943,14 +1993,14 @@ fn substitute_one_reference<'a>(
                                 resolving,
                                 /* attr_taint */ None,
                             );
-                            resolving.leave();
-                            match result {
-                                Ok(mut substitution) => {
+                            let is_cyclic = resolving.unguard();
+                            match result.ok().filter(|_| !is_cyclic) {
+                                Some(mut substitution) => {
                                     substitution.attr_tainted |= v.attr_tainted;
                                     Some(substitution)
                                 },
                                 // The primary couldn't be resolved (invalid); use the fallback.
-                                Err(()) => None,
+                                None => None,
                             }
                         }
                     },
@@ -1972,26 +2022,20 @@ fn substitute_one_reference<'a>(
         SubstitutionFunctionKind::Attr => 'attr: {
             let late = match reference.late_argument() {
                 Some(argument) => {
-                    let substituted = do_substitute_chunk(
+                    let named = substitute_late_argument(
+                        argument,
                         css,
-                        argument.start,
-                        argument.end,
-                        argument.first_token_type,
-                        argument.last_token_type,
                         url_data,
                         substitution_functions,
                         stylist,
                         computed_context,
-                        &argument.references.refs,
                         attribute_tracker,
                         resolving,
-                        /* attr_taint */ None,
                     );
-                    let parsed = substituted.ok().and_then(|s| parse_substituted_argument(&s.css));
-                    if parsed.is_none() {
+                    if named.is_none() {
                         break 'attr None;
                     }
-                    parsed
+                    named
                 },
                 None => None,
             };
@@ -2107,8 +2151,7 @@ fn substitute_one_reference<'a>(
         return Ok(s);
     }
 
-    // (…which one in a cycle has none of: all of it is invalid)
-    let Some(fallback) = reference.fallback.as_ref().filter(|_| !resolving.is_in_cycle()) else {
+    let Some(ref fallback) = reference.fallback else {
         return Err(());
     };
 
@@ -2132,46 +2175,43 @@ fn substitute_one_reference<'a>(
 /// A custom property or an attribute: its kind, its namespace and its name.
 type Substituted = (SubstitutionFunctionKind, Namespace, Name);
 
-/// What is being substituted, the one before for the one after it, and what came of those no cascade resolves: the attributes
-/// an attr() names by what is substituted in it, or in a fallback.
+/// The substitution contexts that are guarded (css-values-5, "substitute arbitrary substitution functions"), and what came of
+/// those no cascade resolves: the attributes an attr() of a property names by what is substituted in it.
 #[derive(Default)]
 struct Resolving {
-    names: SmallVec<[Substituted; 8]>,
-    /// The first of them that a later one refers to again: it and all after it are a cycle.
-    cycle_start: Option<usize>,
-    /// The values of the attributes that are done, and none of all that is in a cycle.
+    /// Each within the one before it, and whether it was marked as a cyclic one.
+    contexts: SmallVec<[(Substituted, bool); 8]>,
+    /// The values of the attributes that are done, and none of each cyclic context.
     resolved: FxHashMap<Substituted, Option<String>>,
 }
 
 impl Resolving {
     /// How many may refer one to the next, each of them more of the stack.
-    const NAMES_AT_MOST: usize = 2048;
+    const CONTEXTS_AT_MOST: usize = 2048;
 
-    /// Goes on to `name`, unless that is a cycle, or in one.
-    fn enter(&mut self, kind: SubstitutionFunctionKind, namespace: &Namespace, name: &Name) -> bool {
-        let entered = (kind, namespace.clone(), name.clone());
-        if let Some(at) = self.names.iter().position(|n| *n == entered) {
-            self.cycle_start = Some(self.cycle_start.map_or(at, |start| start.min(at)));
-            self.resolved.extend(self.names[at..].iter().map(|n| (n.clone(), None)));
+    /// Guards a context, unless it is a cyclic one. One that is guarded already marks itself, and all in it, as that.
+    fn guard(&mut self, kind: SubstitutionFunctionKind, namespace: &Namespace, name: &Name) -> bool {
+        let context = (kind, namespace.clone(), name.clone());
+        if let Some(at) = self.contexts.iter().position(|(c, _)| *c == context) {
+            self.contexts[at..].iter_mut().for_each(|(_, is_cyclic)| *is_cyclic = true);
             return false;
         }
-        if self.names.len() == Self::NAMES_AT_MOST || self.resolved.contains_key(&entered) {
+        if self.contexts.len() == Self::CONTEXTS_AT_MOST || self.resolved.contains_key(&context) {
             return false;
         }
-        self.names.push(entered);
+        self.contexts.push((context, false));
         true
     }
 
-    fn leave(&mut self) {
-        self.names.pop();
-        if self.cycle_start.is_some_and(|start| start >= self.names.len()) {
-            self.cycle_start = None;
+    /// Whether the context guarded last, which that ends, is a cyclic one: what came of it is invalid.
+    fn unguard(&mut self) -> bool {
+        let Some((context, is_cyclic)) = self.contexts.pop() else {
+            return false;
+        };
+        if is_cyclic {
+            self.resolved.insert(context, None);
         }
-    }
-
-    /// Whether what is being substituted is in a cycle found.
-    fn is_in_cycle(&self) -> bool {
-        self.cycle_start.is_some()
+        is_cyclic
     }
 }
 
@@ -2194,7 +2234,7 @@ fn substitute_attribute(
     }
     let mut input = ParserInput::new(attr);
     let value = VariableValue::parse(&mut Parser::new(&mut input), None, url_data).ok()?;
-    if !resolving.enter(SubstitutionFunctionKind::Attr, namespace, name) {
+    if !resolving.guard(SubstitutionFunctionKind::Attr, namespace, name) {
         return None;
     }
     let substitution = substitute_internal(
@@ -2206,12 +2246,9 @@ fn substitute_attribute(
         resolving,
         /* attr_taint */ None,
     );
-    let css = substitution.ok().map(|s| s.css.into_owned());
-    resolving.leave();
-    // (…one a cycle only goes to has another value asked for from elsewhere)
-    if !resolving.is_in_cycle() {
-        resolving.resolved.insert(key, css.clone());
-    }
+    let is_cyclic = resolving.unguard();
+    let css = substitution.ok().filter(|_| !is_cyclic).map(|s| s.css.into_owned());
+    resolving.resolved.insert(key, css.clone());
     css
 }
 

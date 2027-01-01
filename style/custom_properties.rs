@@ -1590,13 +1590,15 @@ pub fn substitute_references_if_needed_and_apply(
     }
 
     let url_data = &value.url_data;
+    let mut resolving = Resolving::default();
+    resolving.names.push((kind, Namespace::default(), name.clone()));
     let substitution = substitute_internal(
         value,
         &context.builder.substitution_functions,
         stylist,
         context,
         attribute_tracker,
-        &mut SmallVec::new(),
+        &mut resolving,
         None,
     );
 
@@ -1817,7 +1819,7 @@ fn do_substitute_chunk<'a>(
     computed_context: &computed::Context,
     references: &'a [SubstitutionFunctionReference],
     attribute_tracker: &mut AttributeTracker,
-    seen: &mut SmallVec<[(SubstitutionFunctionKind, &'a Name); 8]>,
+    resolving: &mut Resolving,
     mut attr_taint: Option<&mut AttrTaint>,
 ) -> Result<Substitution<'a>, ()> {
     if start == end {
@@ -1858,7 +1860,7 @@ fn do_substitute_chunk<'a>(
             stylist,
             computed_context,
             attribute_tracker,
-            seen,
+            resolving,
         )?;
 
         // Optimize the property: var(--...) case to avoid allocating at all.
@@ -1907,7 +1909,7 @@ fn substitute_one_reference<'a>(
     stylist: &Stylist,
     computed_context: &computed::Context,
     attribute_tracker: &mut AttributeTracker,
-    seen: &mut SmallVec<[(SubstitutionFunctionKind, &'a Name); 8]>,
+    resolving: &mut Resolving,
 ) -> Result<Substitution<'a>, ()> {
     let simple_attr_subst = |s: &str| {
         Some(Substitution::new(
@@ -1929,22 +1931,19 @@ fn substitute_one_reference<'a>(
                 // may not have gotten to this variable yet).
                 Some(v) => match v.as_universal() {
                     Some(u) if u.has_references() => {
-                        if seen.contains(&(SubstitutionFunctionKind::Var, &reference.name)) {
-                            // Cycle: the primary is guaranteed-invalid, so fall through to the
-                            // fallback (if any), like any other invalid primary.
+                        if !resolving.enter(SubstitutionFunctionKind::Var, &Namespace::default(), &reference.name) {
                             None
                         } else {
-                            seen.push((SubstitutionFunctionKind::Var, &reference.name));
                             let result = substitute_internal(
                                 u,
                                 substitution_functions,
                                 stylist,
                                 computed_context,
                                 attribute_tracker,
-                                seen,
+                                resolving,
                                 /* attr_taint */ None,
                             );
-                            seen.pop();
+                            resolving.leave();
                             match result {
                                 Ok(mut substitution) => {
                                     substitution.attr_tainted |= v.attr_tainted;
@@ -1985,7 +1984,7 @@ fn substitute_one_reference<'a>(
                         computed_context,
                         &argument.references.refs,
                         attribute_tracker,
-                        seen,
+                        resolving,
                         /* attr_taint */ None,
                     );
                     let parsed = substituted.ok().and_then(|s| parse_substituted_argument(&s.css));
@@ -2033,28 +2032,25 @@ fn substitute_one_reference<'a>(
                             if computed_context.in_container_query {
                                 attr
                             } else {
-                                let known = substitution_functions
-                                    .get_attr(name)
-                                    .filter(|_| late.is_none());
-                                // (…nor is the attribute there that an argument names which was substituted
-                                // just now, or that such a one refers to)
-                                let is_late = late.is_some()
-                                    || seen.iter().any(|(kind, _)| {
-                                        *kind == SubstitutionFunctionKind::Attr
-                                    });
-                                match known {
-                                    Some(v) => v.to_variable_value().css,
-                                    None if is_late => substitute_attribute(
+                                // (…nor is an attribute there that no plain attr() of the element's properties names, or it
+                                // is as it is written)
+                                let is_written = |v: &ComputedRegisteredValue| {
+                                    v.as_universal().is_some_and(|u| u.has_references())
+                                };
+                                match substitution_functions.attributes.get(name) {
+                                    Some(None) => return None,
+                                    Some(Some(v)) if !is_written(v) => v.to_variable_value().css,
+                                    _ => substitute_attribute(
                                         &attr,
+                                        namespace.unwrap(),
                                         name,
                                         url_data,
                                         substitution_functions,
                                         stylist,
                                         computed_context,
                                         attribute_tracker,
-                                        seen,
+                                        resolving,
                                     )?,
-                                    None => return None,
                                 }
                             }
                         } else {
@@ -2111,7 +2107,8 @@ fn substitute_one_reference<'a>(
         return Ok(s);
     }
 
-    let Some(ref fallback) = reference.fallback else {
+    // (…which one in a cycle has none of: all of it is invalid)
+    let Some(fallback) = reference.fallback.as_ref().filter(|_| !resolving.is_in_cycle()) else {
         return Err(());
     };
 
@@ -2127,40 +2124,95 @@ fn substitute_one_reference<'a>(
         computed_context,
         &fallback.references.refs,
         attribute_tracker,
-        seen,
+        resolving,
         /* attr_taint */ None,
     )
+}
+
+/// A custom property or an attribute: its kind, its namespace and its name.
+type Substituted = (SubstitutionFunctionKind, Namespace, Name);
+
+/// What is being substituted, the one before for the one after it, and what came of those no cascade resolves: the attributes
+/// an attr() names by what is substituted in it, or in a fallback.
+#[derive(Default)]
+struct Resolving {
+    names: SmallVec<[Substituted; 8]>,
+    /// The first of them that a later one refers to again: it and all after it are a cycle.
+    cycle_start: Option<usize>,
+    /// The values of the attributes that are done, and none of all that is in a cycle.
+    resolved: FxHashMap<Substituted, Option<String>>,
+}
+
+impl Resolving {
+    /// How many may refer one to the next, each of them more of the stack.
+    const NAMES_AT_MOST: usize = 2048;
+
+    /// Goes on to `name`, unless that is a cycle, or in one.
+    fn enter(&mut self, kind: SubstitutionFunctionKind, namespace: &Namespace, name: &Name) -> bool {
+        let entered = (kind, namespace.clone(), name.clone());
+        if let Some(at) = self.names.iter().position(|n| *n == entered) {
+            self.cycle_start = Some(self.cycle_start.map_or(at, |start| start.min(at)));
+            self.resolved.extend(self.names[at..].iter().map(|n| (n.clone(), None)));
+            return false;
+        }
+        if self.names.len() == Self::NAMES_AT_MOST || self.resolved.contains_key(&entered) {
+            return false;
+        }
+        self.names.push(entered);
+        true
+    }
+
+    fn leave(&mut self) {
+        self.names.pop();
+        if self.cycle_start.is_some_and(|start| start >= self.names.len()) {
+            self.cycle_start = None;
+        }
+    }
+
+    /// Whether what is being substituted is in a cycle found.
+    fn is_in_cycle(&self) -> bool {
+        self.cycle_start.is_some()
+    }
 }
 
 /// The value `attr` of the attribute `name` with its own substitution functions replaced, or none where that is no valid value
 /// or the attribute refers to itself.
 fn substitute_attribute(
     attr: &str,
+    namespace: &Namespace,
     name: &Name,
     url_data: &UrlExtraData,
     substitution_functions: &ComputedSubstitutionFunctions,
     stylist: &Stylist,
     computed_context: &computed::Context,
     attribute_tracker: &mut AttributeTracker,
-    seen: &[(SubstitutionFunctionKind, &Name)],
+    resolving: &mut Resolving,
 ) -> Option<String> {
-    let this = (SubstitutionFunctionKind::Attr, name);
-    if seen.contains(&this) {
-        return None;
+    let key = (SubstitutionFunctionKind::Attr, namespace.clone(), name.clone());
+    if let Some(value) = resolving.resolved.get(&key) {
+        return value.clone();
     }
     let mut input = ParserInput::new(attr);
     let value = VariableValue::parse(&mut Parser::new(&mut input), None, url_data).ok()?;
-    let mut seen = seen.iter().copied().chain(std::iter::once(this)).collect();
+    if !resolving.enter(SubstitutionFunctionKind::Attr, namespace, name) {
+        return None;
+    }
     let substitution = substitute_internal(
         &value,
         substitution_functions,
         stylist,
         computed_context,
         attribute_tracker,
-        &mut seen,
+        resolving,
         /* attr_taint */ None,
     );
-    Some(substitution.ok()?.css.into_owned())
+    let css = substitution.ok().map(|s| s.css.into_owned());
+    resolving.leave();
+    // (…one a cycle only goes to has another value asked for from elsewhere)
+    if !resolving.is_in_cycle() {
+        resolving.resolved.insert(key, css.clone());
+    }
+    css
 }
 
 /// Replace `var()`, `env()`, and `attr()` functions. Return `Err(..)` for invalid at computed time.
@@ -2170,7 +2222,7 @@ fn substitute_internal<'a>(
     stylist: &Stylist,
     computed_context: &computed::Context,
     attribute_tracker: &mut AttributeTracker,
-    seen: &mut SmallVec<[(SubstitutionFunctionKind, &'a Name); 8]>,
+    resolving: &mut Resolving,
     mut attr_taint: Option<&mut AttrTaint>,
 ) -> Result<Substitution<'a>, ()> {
     do_substitute_chunk(
@@ -2185,7 +2237,7 @@ fn substitute_internal<'a>(
         computed_context,
         &variable_value.references.refs,
         attribute_tracker,
-        seen,
+        resolving,
         attr_taint.as_deref_mut(),
     )
 }
@@ -2206,7 +2258,7 @@ pub fn substitute<'a>(
         stylist,
         computed_context,
         attribute_tracker,
-        &mut SmallVec::new(),
+        &mut Resolving::default(),
         Some(&mut attr_taint),
     )?;
     Ok(SubstitutionResult {

@@ -3406,9 +3406,11 @@ where
                     state.insert(SelectorParsingState::AFTER_PART_LIKE);
                 } else {
                     state.insert(SelectorParsingState::AFTER_NON_ELEMENT_BACKED_PSEUDO);
-                    if p.is_before_or_after() {
-                        state.insert(SelectorParsingState::AFTER_BEFORE_OR_AFTER_PSEUDO);
-                    }
+                    // (csim) …not what is after one of those: `::before::marker::marker`
+                    state.set(
+                        SelectorParsingState::AFTER_BEFORE_OR_AFTER_PSEUDO,
+                        p.is_before_or_after(),
+                    );
                 }
                 if !p.accepts_state_pseudo_classes() {
                     state.insert(SelectorParsingState::AFTER_NON_STATEFUL_PSEUDO_ELEMENT);

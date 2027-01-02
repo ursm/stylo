@@ -1495,6 +1495,14 @@ pub mod style_structs {
             % endif
         % endfor
 
+        % if style_struct.name == "Position":
+            /// Set what `justify-items: legacy` computes to.
+            #[cfg(feature = "servo")]
+            pub fn set_computed_justify_items(&mut self, v: crate::values::specified::JustifyItems) {
+                self.justify_items.computed = v;
+            }
+        % endif
+
         % if style_struct.name == "UI":
             /// Returns whether there is any animation specified with
             /// animation-name other than `none`.

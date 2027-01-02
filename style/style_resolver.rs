@@ -146,6 +146,7 @@ fn layout_parent_style_for_pseudo<'a>(
 fn eager_pseudo_is_definitely_not_generated(
     pseudo: &PseudoElement,
     style: &ComputedValues,
+    guards: &StylesheetGuards,
 ) -> bool {
     if !pseudo.is_before_or_after() {
         return false;
@@ -158,7 +159,13 @@ fn eager_pseudo_is_definitely_not_generated(
         return false;
     }
 
-    style.get_box().clone_display() == Display::None || style.ineffective_content_property()
+    let hidden = style.get_box().clone_display() == Display::None
+        || style.ineffective_content_property();
+    // (csim) One an animation hides keeps its style, as an element does: the animation goes on, which
+    // only a `display: none` of its rules would end (css-animations-2 §2.1).
+    #[cfg(feature = "servo")]
+    let hidden = hidden && !style.rules().animates_box_generation(guards.author);
+    hidden
 }
 
 /// Whether none of `rules` declares `content`, which leaves a `::before` or `::after` at the
@@ -519,7 +526,7 @@ where
             layout_parent_style,
             Some(pseudo),
         );
-        if may_skip && eager_pseudo_is_definitely_not_generated(pseudo, &style.0) {
+        if may_skip && eager_pseudo_is_definitely_not_generated(pseudo, &style.0, &self.context.shared.guards) {
             return None;
         }
         Some(style)

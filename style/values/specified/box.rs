@@ -1259,11 +1259,15 @@ impl Parse for WillChange {
     ToShmem,
     ToTyped,
 )]
-#[css(bitflags(single = "none,auto,manipulation", mixed = "pan-x,pan-y,pinch-zoom"))]
+#[css(bitflags(
+    single = "none,auto,manipulation",
+    mixed = "pan-x,pan-left,pan-right,pan-y,pan-up,pan-down,pinch-zoom",
+    validate_mixed = "Self::one_pan_an_axis"
+))]
 #[repr(C)]
-pub struct TouchAction(u8);
+pub struct TouchAction(u16);
 bitflags! {
-    impl TouchAction: u8 {
+    impl TouchAction: u16 {
         /// `none` variant
         const NONE = 1 << 0;
         /// `auto` variant
@@ -1276,10 +1280,25 @@ bitflags! {
         const MANIPULATION = 1 << 4;
         /// `pinch-zoom` variant
         const PINCH_ZOOM = 1 << 5;
+        /// `pan-left` variant
+        const PAN_LEFT = 1 << 6;
+        /// `pan-right` variant
+        const PAN_RIGHT = 1 << 7;
+        /// `pan-up` variant
+        const PAN_UP = 1 << 8;
+        /// `pan-down` variant
+        const PAN_DOWN = 1 << 9;
     }
 }
 
 impl TouchAction {
+    /// (csim) `[ pan-x | pan-left | pan-right ] || [ pan-y | pan-up | pan-down ] || pinch-zoom`:
+    /// https://w3c.github.io/pointerevents/#the-touch-action-css-property
+    fn one_pan_an_axis(&self) -> bool {
+        let pans = |axis: TouchAction| self.intersection(axis).bits().count_ones() <= 1;
+        pans(Self::PAN_X | Self::PAN_LEFT | Self::PAN_RIGHT) && pans(Self::PAN_Y | Self::PAN_UP | Self::PAN_DOWN)
+    }
+
     #[inline]
     /// Get default `touch-action` as `auto`
     pub fn auto() -> TouchAction {

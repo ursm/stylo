@@ -4076,6 +4076,20 @@ spec = "https://drafts.csswg.org/css-flexbox-2/#flex-line-count-property"
 affects = "layout"
 servo_restyle_damage = "rebuild_box"
 
+[reading-flow]
+struct = "position"
+spec = "https://drafts.csswg.org/css-display-4/#reading-flow"
+animation_type = "none"
+affects = ""
+keyword = { values = ["normal", "source-order", "flex-visual", "flex-flow", "grid-rows", "grid-columns", "grid-order"] }
+
+[reading-order]
+type = "Integer"
+initial = "0"
+struct = "position"
+spec = "https://drafts.csswg.org/css-display-4/#reading-order"
+affects = ""
+
 [box-sizing]
 struct = "position"
 spec = "https://drafts.csswg.org/css-ui/#propdef-box-sizing"

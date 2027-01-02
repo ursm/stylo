@@ -144,7 +144,8 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
     ///    computed to 'absolute' if the element is in a top layer.
     ///
     fn adjust_for_top_layer(&mut self) {
-        if !self.style.in_top_layer() {
+        // (csim: the root made fullscreen is laid out as it was)
+        if !self.style.in_top_layer() || self.style.is_root_element {
             return;
         }
         if !self.style.is_absolutely_positioned() {

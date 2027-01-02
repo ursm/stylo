@@ -689,6 +689,8 @@ pub enum NonTSPseudoClass {
     ReadWrite,
     Required,
     Seeking,
+    /// An element leaving the top layer, which it is still in.
+    ServoLeavingTopLayer,
     ServoListBox,
     ServoNonZeroBorder,
     Stalled,
@@ -801,6 +803,7 @@ impl ToCss for NonTSPseudoClass {
             Self::ReadWrite => ":read-write",
             Self::Required => ":required",
             Self::Seeking => ":seeking",
+            Self::ServoLeavingTopLayer => ":-servo-leaving-top-layer",
             Self::ServoListBox => ":-servo-list-box",
             Self::ServoNonZeroBorder => ":-servo-nonzero-border",
             Self::Stalled => ":stalled",
@@ -856,6 +859,7 @@ impl NonTSPseudoClass {
             Self::PictureInPicture => ElementState::PICTURE_IN_PICTURE,
             Self::PlaceholderShown => ElementState::PLACEHOLDER_SHOWN,
             Self::PopoverOpen => ElementState::POPOVER_OPEN,
+            Self::ServoLeavingTopLayer => ElementState::SERVO_LEAVING_TOP_LAYER,
             Self::ServoListBox => ElementState::SERVO_LIST_BOX,
             Self::ServoNonZeroBorder => ElementState::SERVO_NONZERO_BORDER,
             Self::ReadOnly => ElementState::READONLY,
@@ -1005,6 +1009,14 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "-moz-meter-optimum" => NonTSPseudoClass::MozMeterOptimum,
             "-moz-meter-sub-optimum" => NonTSPseudoClass::MozMeterSubOptimum,
             "-moz-meter-sub-sub-optimum" => NonTSPseudoClass::MozMeterSubSubOptimum,
+            "-servo-leaving-top-layer" => {
+                if !self.in_user_agent_stylesheet() {
+                    return Err(location.new_custom_error(
+                        SelectorParseErrorKind::UnexpectedIdent("-servo-leaving-top-layer".into())
+                    ))
+                }
+                NonTSPseudoClass::ServoLeavingTopLayer
+            },
             "-servo-list-box" => {
                 if !self.in_user_agent_stylesheet() {
                     return Err(location.new_custom_error(

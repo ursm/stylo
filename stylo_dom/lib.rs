@@ -166,6 +166,10 @@ bitflags! {
         /// (https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2). The size is the attribute
         /// PARSED as a non-negative integer, which no attribute selector can say. Servo's own, for its UA sheet.
         const SERVO_LIST_BOX = 1u64 << 62;
+        /// An element that is no modal dialog, showing popover or fullscreen element any more, and is still in the top
+        /// layer: its `overlay` transitions (https://drafts.csswg.org/css-position-4/#top-manip). Servo's own, in the
+        /// place of Gecko's `TOPMOST_MODAL`, which it has no use of.
+        const SERVO_LEAVING_TOP_LAYER = 1u64 << 42;
         /// A `<table>` whose `border` attribute maps to a non-zero width, whose cells the UA sheet frames
         /// (https://html.spec.whatwg.org/multipage/rendering.html#tables-2). A state bit rather than a live
         /// read, so that a `border` write invalidates through the element's state snapshot. Servo's own.

@@ -1156,6 +1156,15 @@ impl<'a> Cascade<'a> {
             return;
         }
 
+        // (csim) The `* { overlay: none !important; }` of the user agent's sheet (css-position-4 §3.4), which a transition alone
+        // comes before, without a rule for every element.
+        #[cfg(feature = "servo")]
+        if longhand_id == LonghandId::Overlay &&
+            !matches!(priority.cascade_level().origin(), CascadeOrigin::UA | CascadeOrigin::Transitions)
+        {
+            return;
+        }
+
         if self.reverted.longhands_set.contains(longhand_id) {
             if let Some(&(reverted_priority, revert_kind)) =
                 self.reverted.longhands.get(&longhand_id)

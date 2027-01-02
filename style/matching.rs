@@ -15,11 +15,13 @@ use crate::context::{SharedStyleContext, StyleContext};
 use crate::data::{EagerPseudoStyles, ElementData, ElementStyles};
 use crate::dom::TElement;
 #[cfg(feature = "servo")]
-use crate::dom::TNode;
+use crate::dom::{TDocument, TNode};
 use crate::invalidation::element::restyle_hints::RestyleHint;
 use crate::properties::longhands::display::computed_value::T as Display;
 use crate::properties::ComputedValues;
 use crate::properties::PropertyDeclarationBlock;
+#[cfg(feature = "servo")]
+use crate::properties::{Importance, LonghandId, PropertyDeclaration, PropertyDeclarationId};
 #[cfg(feature = "servo")]
 use crate::rule_tree::RuleCascadeFlags;
 use crate::rule_tree::{CascadeLevel, CascadeOrigin, StrongRuleNode};
@@ -566,6 +568,10 @@ trait PrivateMatchMethods: TElement {
                 /* pseudo = */ None,
             );
 
+        if !animation_only {
+            self.show_until_hidden(context, old_styles.primary.as_ref(), new_resolved_styles);
+        }
+
         // If we have modified animation or transitions, we recascade style for this node — with the element's own
         // animation and transition rules, which an embedder may compose more into than this set holds.
         if style_changed {
@@ -618,6 +624,54 @@ trait PrivateMatchMethods: TElement {
             new_resolved_styles,
             PseudoElement::After,
         );
+    }
+
+    /// (csim) An element `display: none` comes to, that transitions `display`, is shown until that ends (css-display-4
+    /// §2.9). An embedder that runs its transitions itself starts that one once the traversal is over, which has taken the
+    /// styles of what is in the element by then — so it is shown here, in the style its children are styled in.
+    #[cfg(feature = "servo")]
+    fn show_until_hidden(
+        &self,
+        context: &mut StyleContext<Self>,
+        old_style: Option<&Arc<ComputedValues>>,
+        new_styles: &mut ResolvedElementStyles,
+    ) {
+        let style = new_styles.primary_style();
+        if !style.clone_display().is_none() || !self.runs_css_animations() {
+            return;
+        }
+        let Some(display) = old_style.map(|old| old.clone_display()).filter(|old| !old.is_none()) else { return };
+        if !transitions_discretely(style, LonghandId::Display) {
+            return;
+        }
+
+        let guard = context.shared.guards.author;
+        let mut block = self
+            .transition_rule(&context.shared)
+            .map_or_else(PropertyDeclarationBlock::new, |rule| rule.read_with(guard).clone());
+        block.push(PropertyDeclaration::Display(display), Importance::Normal);
+        let block = Arc::new(self.as_node().owner_doc().shared_lock().wrap(block));
+        let mut rules = style.rules().clone();
+        Self::replace_single_rule_node(
+            &context.shared,
+            CascadeLevel::new(CascadeOrigin::Transitions),
+            LayerOrder::root(),
+            Some(block.borrow_arc()),
+            &mut rules,
+        );
+        let inputs = CascadeInputs {
+            rules: Some(rules),
+            visited_rules: style.visited_rules().cloned(),
+            flags: style.flags.for_cascade_inputs(),
+            included_cascade_flags: RuleCascadeFlags::empty(),
+        };
+        new_styles.primary.style = StyleResolverForElement::new(
+            *self,
+            context,
+            RuleInclusion::All,
+            PseudoElementResolution::IfApplicable,
+        )
+        .cascade_style_and_visited_with_default_parents(inputs);
     }
 
     #[cfg(feature = "servo")]
@@ -985,6 +1039,25 @@ fn style_query_units_changed(old_values: &ComputedValues, new_values: &ComputedV
     old_values.writing_mode != new_values.writing_mode
         || (!std::ptr::eq(old_values.get_font(), new_values.get_font())
             && old_values.get_font() != new_values.get_font())
+}
+
+/// (csim) Whether `style` transitions `property`, which animates discretely: the last item of its
+/// `transition-property` that names it has it `allow-discrete`, and take time.
+#[cfg(feature = "servo")]
+fn transitions_discretely(style: &ComputedValues, property: LonghandId) -> bool {
+    use crate::computed_values::transition_behavior::single_value::T as TransitionBehavior;
+    let ui = style.get_ui();
+    ui.specifies_transitions() &&
+        style
+            .transition_properties()
+            .filter(|item| item.property.as_borrowed() == PropertyDeclarationId::Longhand(property))
+            .last()
+            .is_some_and(|item| {
+                let time = ui.transition_duration_mod(item.index).seconds().max(0.0) +
+                    ui.transition_delay_mod(item.index).seconds();
+                ui.transition_behavior_mod(item.index) == TransitionBehavior::AllowDiscrete &&
+                    time > 0.0
+            })
 }
 
 /// Whether we need to recascade children for a change in non-inherited properties.

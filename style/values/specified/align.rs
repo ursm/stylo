@@ -8,6 +8,7 @@
 
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
+use crate::values::computed::{Context, ToComputedValue};
 use cssparser::Parser;
 use std::fmt::{self, Write};
 use style_traits::{CssWriter, KeywordsCollectFn, ParseError, SpecifiedValueInfo, ToCss};
@@ -22,7 +23,6 @@ use style_traits::{CssWriter, KeywordsCollectFn, ParseError, SpecifiedValueInfo,
     MallocSizeOf,
     PartialEq,
     Serialize,
-    ToComputedValue,
     ToResolvedValue,
     ToShmem,
 )]
@@ -67,6 +67,10 @@ bitflags! {
         const SPACE_EVENLY = 16;
         /// `anchor-center`
         const ANCHOR_CENTER = 17;
+        /// (csim) 'flow-start', which 'flex-start' is a legacy value alias for
+        const FLOW_START = 18;
+        /// (csim) 'flow-end', which 'flex-end' is a legacy value alias for
+        const FLOW_END = 19;
 
         // Additional flags stored in the upper bits:
         /// 'legacy' (mutually exclusive w. SAFE & UNSAFE)
@@ -100,6 +104,36 @@ impl AlignFlags {
     pub fn flags(&self) -> Self {
         *self & AlignFlags::FLAG_BITS
     }
+}
+
+/// (csim) The legacy value aliases are kept as specified, and compute to what they stand for:
+/// https://drafts.csswg.org/css-align-3/#valdef-self-position-flex-start
+macro_rules! compute_legacy_aliases {
+    ($type:ident, $flags:tt) => {
+        impl ToComputedValue for $type {
+            type ComputedValue = Self;
+
+            #[inline]
+            fn to_computed_value(&self, _: &Context) -> Self {
+                let mut computed = *self;
+                match self.$flags.value() {
+                    AlignFlags::FLEX_START => {
+                        computed.$flags = self.$flags.with_value(AlignFlags::FLOW_START)
+                    },
+                    AlignFlags::FLEX_END => {
+                        computed.$flags = self.$flags.with_value(AlignFlags::FLOW_END)
+                    },
+                    _ => {},
+                }
+                computed
+            }
+
+            #[inline]
+            fn from_computed_value(computed: &Self) -> Self {
+                *computed
+            }
+        }
+    };
 }
 
 impl ToCss for AlignFlags {
@@ -143,6 +177,8 @@ impl ToCss for AlignFlags {
             AlignFlags::SPACE_AROUND => "space-around",
             AlignFlags::SPACE_EVENLY => "space-evenly",
             AlignFlags::ANCHOR_CENTER => "anchor-center",
+            AlignFlags::FLOW_START => "flow-start",
+            AlignFlags::FLOW_END => "flow-end",
             _ => unreachable!(),
         })
     }
@@ -171,7 +207,6 @@ pub enum AxisDirection {
     MallocSizeOf,
     PartialEq,
     Serialize,
-    ToComputedValue,
     ToCss,
     ToResolvedValue,
     ToShmem,
@@ -184,6 +219,8 @@ pub struct ContentDistribution {
     // FIXME(https://github.com/w3c/csswg-drafts/issues/1002): This will need to
     // accept fallback alignment, eventually.
 }
+
+compute_legacy_aliases!(ContentDistribution, primary);
 
 impl ContentDistribution {
     /// The initial value 'normal'
@@ -271,6 +308,8 @@ impl ContentDistribution {
             "end" => AlignFlags::END,
             "flex-start" => AlignFlags::FLEX_START,
             "flex-end" => AlignFlags::FLEX_END,
+            "flow-start" => AlignFlags::FLOW_START,
+            "flow-end" => AlignFlags::FLOW_END,
             "center" => AlignFlags::CENTER,
             "left" if axis == AxisDirection::Inline => AlignFlags::LEFT,
             "right" if axis == AxisDirection::Inline => AlignFlags::RIGHT,
@@ -288,7 +327,7 @@ impl SpecifiedValueInfo for ContentDistribution {
         list_baseline_keywords(f); // block-axis only
         list_content_distribution_keywords(f);
         list_overflow_position_keywords(f);
-        f(&["start", "end", "flex-start", "flex-end", "center"]);
+        f(&["start", "end", "flex-start", "flex-end", "flow-start", "flow-end", "center"]);
         f(&["left", "right"]); // inline-axis only
     }
 }
@@ -307,7 +346,6 @@ impl SpecifiedValueInfo for ContentDistribution {
     MallocSizeOf,
     PartialEq,
     Serialize,
-    ToComputedValue,
     ToCss,
     ToResolvedValue,
     ToShmem,
@@ -316,6 +354,8 @@ impl SpecifiedValueInfo for ContentDistribution {
 #[repr(C)]
 #[typed(todo_derive_fields)]
 pub struct SelfAlignment(pub AlignFlags);
+
+compute_legacy_aliases!(SelfAlignment, 0);
 
 impl SelfAlignment {
     /// The initial value 'auto'
@@ -406,6 +446,8 @@ impl SelfAlignment {
             AlignFlags::END => AlignFlags::START,
             AlignFlags::FLEX_START => AlignFlags::FLEX_END,
             AlignFlags::FLEX_END => AlignFlags::FLEX_START,
+            AlignFlags::FLOW_START => AlignFlags::FLOW_END,
+            AlignFlags::FLOW_END => AlignFlags::FLOW_START,
             AlignFlags::LEFT => AlignFlags::RIGHT,
             AlignFlags::RIGHT => AlignFlags::LEFT,
             AlignFlags::SELF_START => AlignFlags::SELF_END,
@@ -458,7 +500,6 @@ impl SpecifiedValueInfo for SelfAlignment {
     MallocSizeOf,
     PartialEq,
     Serialize,
-    ToComputedValue,
     ToCss,
     ToResolvedValue,
     ToShmem,
@@ -467,6 +508,8 @@ impl SpecifiedValueInfo for SelfAlignment {
 #[repr(C)]
 #[typed(todo_derive_fields)]
 pub struct ItemPlacement(pub AlignFlags);
+
+compute_legacy_aliases!(ItemPlacement, 0);
 
 impl ItemPlacement {
     /// The value 'normal'
@@ -684,6 +727,8 @@ fn parse_self_position<'i, 't>(
         "end" => AlignFlags::END,
         "flex-start" => AlignFlags::FLEX_START,
         "flex-end" => AlignFlags::FLEX_END,
+        "flow-start" => AlignFlags::FLOW_START,
+        "flow-end" => AlignFlags::FLOW_END,
         "center" => AlignFlags::CENTER,
         "self-start" => AlignFlags::SELF_START,
         "self-end" => AlignFlags::SELF_END,
@@ -698,6 +743,8 @@ fn list_self_position_keywords(f: KeywordsCollectFn, axis: AxisDirection) {
         "end",
         "flex-start",
         "flex-end",
+        "flow-start",
+        "flow-end",
         "center",
         "self-start",
         "self-end",

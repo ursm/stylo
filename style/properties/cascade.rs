@@ -2199,6 +2199,15 @@ fn substitute_all(
         lowlink: usize,
     }
 
+    /// (csim) A link within a strong connected component, `of_circle` in the fallback of a reference that closes a circle: of one
+    /// to what is being resolved, or of a var() of a property of the circle.
+    #[derive(Clone, Copy, Debug)]
+    struct Link {
+        from: usize,
+        to: usize,
+        of_circle: bool,
+    }
+
     #[derive(Debug, Default)]
     struct OrderIndexMap {
         /// The map from the custom property name to its order index.
@@ -2229,6 +2238,8 @@ fn substitute_all(
         /// The stack of order index of visited variables. It contains
         /// all unfinished strong connected components.
         stack: SmallVec<[usize; 5]>,
+        /// The links to what was in the stack, by the order indices of both.
+        links: SmallVec<[Link; 4]>,
         /// The stylist is used to get registered properties, and to resolve the environment to
         /// substitute `env()` variables.
         stylist: &'a Stylist,
@@ -2252,6 +2263,7 @@ fn substitute_all(
             self.non_custom_index_map = Default::default();
             self.var_info.clear();
             self.stack.clear();
+            self.links.clear();
         }
 
         fn map(&self) -> &ComputedSubstitutionFunctions {
@@ -2260,6 +2272,46 @@ fn substitute_all(
 
         fn map_mut(&mut self) -> &mut ComputedSubstitutionFunctions {
             &mut self.computed_context.builder.substitution_functions
+        }
+
+        /// (csim) Of the strong connected component whose root is `root`, the attributes no circle invalidates: one that is in a
+        /// circle only by the fallback of a reference that closes another, and through a property. css-values-5 has that fallback
+        /// substituted, and what it leads back to marked as cyclic, where Chrome and Firefox both leave such an attribute be.
+        fn spared_attributes(&self, root: usize) -> SmallVec<[usize; 2]> {
+            let mut links: SmallVec<[Link; 4]> = self.links.iter().filter(|l| l.from >= root).copied().collect();
+            if !links.iter().any(|link| link.of_circle) {
+                return SmallVec::new();
+            }
+            links.sort_unstable_by_key(|link| link.from);
+            let is_attr = |index: usize| matches!(self.var_info[index].var, Some(VarType::Attr(..)));
+            let is_in_circle = |index: usize, follows: &dyn Fn(&Link) -> bool| {
+                let mut reached = vec![false; self.var_info.len() - root];
+                let mut next: SmallVec<[usize; 5]> = smallvec::smallvec![index];
+                while let Some(from) = next.pop() {
+                    let first = links.partition_point(|link| link.from < from);
+                    for link in links[first..].iter().take_while(|link| link.from == from) {
+                        if !follows(link) {
+                            continue;
+                        }
+                        if link.to == index {
+                            return true;
+                        }
+                        if !std::mem::replace(&mut reached[link.to - root], true) {
+                            next.push(link.to);
+                        }
+                    }
+                }
+                false
+            };
+            let members = self.stack.iter().rev().take_while(|index| **index >= root);
+            members
+                .copied()
+                .filter(|index| {
+                    is_attr(*index)
+                        && !is_in_circle(*index, &|link| !link.of_circle)
+                        && !is_in_circle(*index, &|link| is_attr(link.from) && is_attr(link.to))
+                })
+                .collect()
         }
 
         /// Marks a given `name` as being in a loop.
@@ -2322,6 +2374,7 @@ fn substitute_all(
         var: &VarType,
         value: &VariableValue,
         root: &References,
+        of_circle: bool,
         index: usize,
         references_from_non_custom_properties: &NonCustomReferenceMap<Vec<Arc<UnparsedValue>>>,
         context: &mut Context<'a, 'b, 'c, 'd>,
@@ -2332,9 +2385,9 @@ fn substitute_all(
     ) {
         let url_data = &value.url_data;
         // FIXME: Maybe avoid visiting the same var twice if not needed?
-        let mut refs_stack = SmallVec::<[&References; 5]>::new();
-        refs_stack.push(root);
-        while let Some(refs) = refs_stack.pop() {
+        let mut refs_stack = SmallVec::<[(&References, bool); 5]>::new();
+        refs_stack.push((root, of_circle));
+        while let Some((refs, of_circle)) = refs_stack.pop() {
             *non_custom_references |= refs.flags;
             for next in &refs.refs {
                 // (…what names the attribute resolved first)
@@ -2344,6 +2397,7 @@ fn substitute_all(
                             var,
                             value,
                             &argument.references,
+                            of_circle,
                             index,
                             references_from_non_custom_properties,
                             context,
@@ -2360,7 +2414,8 @@ fn substitute_all(
                             attribute_tracker,
                         );
                         if named.is_none() {
-                            refs_stack.extend(next.fallback.as_ref().map(|f| &f.references));
+                            refs_stack
+                                .extend(next.fallback.as_ref().map(|f| (&f.references, of_circle)));
                             continue;
                         }
                         named
@@ -2383,7 +2438,7 @@ fn substitute_all(
                         .is_some();
                     if !present {
                         if let Some(ref fallback) = next.fallback {
-                            refs_stack.push(&fallback.references);
+                            refs_stack.push((&fallback.references, of_circle));
                         }
                     }
                     continue;
@@ -2412,8 +2467,9 @@ fn substitute_all(
                     VarType::Custom(next.name.clone())
                 };
 
-                visit_link(
+                let linked = visit_link(
                     next_var,
+                    of_circle,
                     index,
                     references_from_non_custom_properties,
                     context,
@@ -2449,7 +2505,10 @@ fn substitute_all(
 
                 if !primary_valid {
                     if let Some(ref fallback) = next.fallback {
-                        refs_stack.push(&fallback.references);
+                        let closes_circle = linked.is_some_and(|linked| {
+                            linked <= index || kind == SubstitutionFunctionKind::Var
+                        });
+                        refs_stack.push((&fallback.references, of_circle || closes_circle));
                     }
                 }
             }
@@ -2457,22 +2516,20 @@ fn substitute_all(
     }
 
     /// Traverse a single dependency `var` of the variable at order index `index`, updating its
-    /// `lowlink`/`self_ref` from the result.
+    /// `lowlink`/`self_ref` from the result. Returns its order index, if it is in the stack.
     fn visit_link<'a, 'b, 'c, 'd>(
         var: VarType,
+        of_circle: bool,
         index: usize,
         non_custom_references: &NonCustomReferenceMap<Vec<Arc<UnparsedValue>>>,
         context: &mut Context<'a, 'b, 'c, 'd>,
         lowlink: &mut usize,
         self_ref: &mut bool,
         attr_tracker: &mut AttributeTracker,
-    ) {
-        let next_index = match traverse(var, non_custom_references, context, attr_tracker) {
-            Some(index) => index,
-            // There is nothing to do if the next variable has been
-            // fully resolved at this point.
-            None => return,
-        };
+    ) -> Option<usize> {
+        // There is nothing to do if the next variable has been
+        // fully resolved at this point.
+        let next_index = traverse(var, non_custom_references, context, attr_tracker)?;
         let next_info = &context.var_info[next_index];
         if next_index > index {
             // The next variable has a larger index than us, so it
@@ -2486,6 +2543,13 @@ fn substitute_all(
             // in the stack, so we are at the same component.
             *lowlink = cmp::min(*lowlink, next_index);
         }
+        next_info.var.as_ref()?;
+        context.links.push(Link {
+            from: index,
+            to: next_index,
+            of_circle,
+        });
+        Some(next_index)
     }
 
     /// This function combines the traversal for cycle removal and value
@@ -2618,6 +2682,7 @@ fn substitute_all(
                 &var,
                 v,
                 &v.references,
+                /* of_circle = */ false,
                 index,
                 references_from_non_custom_properties,
                 context,
@@ -2634,6 +2699,7 @@ fn substitute_all(
                 value_non_custom_refs.for_each_non_custom(is_root, |r| {
                     visit_link(
                         VarType::NonCustom(r),
+                        /* of_circle = */ false,
                         index,
                         references_from_non_custom_properties,
                         context,
@@ -2656,6 +2722,7 @@ fn substitute_all(
             if non_custom == SingleNonCustomReference::LhUnits {
                 visit_link(
                     VarType::NonCustom(SingleNonCustomReference::FontUnits),
+                    /* of_circle = */ false,
                     index,
                     references_from_non_custom_properties,
                     context,
@@ -2678,6 +2745,7 @@ fn substitute_all(
                         &var,
                         value,
                         &value.references,
+                        /* of_circle = */ false,
                         index,
                         references_from_non_custom_properties,
                         context,
@@ -2701,6 +2769,8 @@ fn substitute_all(
         }
 
         // This is the root of a strong-connected component.
+        let spared = context.spared_attributes(index);
+        let mut resolved_after = SmallVec::<[Name; 2]>::new();
         let mut in_loop = self_ref;
         loop {
             let var_index = context
@@ -2718,8 +2788,12 @@ fn substitute_all(
                 // it's invalid at computed-value time.
                 in_loop = true;
             }
-            if in_loop {
-                context.handle_loop(&var_name);
+            match var_name {
+                VarType::Attr(ref name) if spared.contains(&var_index) => {
+                    resolved_after.push(name.clone())
+                },
+                _ if in_loop => context.handle_loop(&var_name),
+                _ => {},
             }
             if var_index == index {
                 debug_assert_eq!(var_name, var);
@@ -2728,6 +2802,15 @@ fn substitute_all(
         }
 
         if in_loop {
+            for name in resolved_after {
+                context.index_map.attr.remove(&name);
+                traverse(
+                    VarType::Attr(name),
+                    references_from_non_custom_properties,
+                    context,
+                    attribute_tracker,
+                );
+            }
             return None;
         }
 
@@ -2765,6 +2848,7 @@ fn substitute_all(
         index_map: OrderIndexMap::default(),
         non_custom_index_map: NonCustomReferenceMap::default(),
         stack: SmallVec::new(),
+        links: SmallVec::new(),
         var_info: SmallVec::new(),
         stylist,
         computed_context: &mut *computed_context,

@@ -1083,7 +1083,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "-webkit-slider-thumb" => WebkitSliderThumb,
             "view-transition" => ViewTransition,
             "color-swatch" => ColorSwatch,
-            "placeholder" => Placeholder,
+            "placeholder" | "-webkit-input-placeholder" => Placeholder,
             "-servo-text-control-inner-container" => {
                 if !self.in_user_agent_stylesheet() {
                     return Err(location.new_custom_error(SelectorParseErrorKind::UnexpectedIdent(name.clone())))
@@ -1136,7 +1136,8 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
                 ServoTableWrapper
             },
             _ => {
-                if !starts_with_ignore_ascii_case(&name, "-webkit-") {
+                // (…one no specification defines is of no support, though it parses in a style sheet: css-conditional-4)
+                if self.for_supports_rule || !starts_with_ignore_ascii_case(&name, "-webkit-") {
                     return Err(location.new_custom_error(SelectorParseErrorKind::UnexpectedIdent(name.clone())))
                 }
                 UnknownWebkit(Atom::from(name[8..].to_ascii_lowercase()))

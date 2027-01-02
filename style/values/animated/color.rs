@@ -79,8 +79,16 @@ impl Animate for Color {
         }
         let (left_weight, right_weight) = procedure.weights();
 
+        // (csim) …and so is one with a `color-mix()` or a relative colour that waits for `currentcolor`, which is no legacy
+        // colour whatever that one is.
+        // See https://github.com/w3c/csswg-drafts/issues/7324
+        let (interpolation, flags) = if self.is_modern() || other.is_modern() {
+            (ColorInterpolationMethod::default(), ColorMixFlags::RESULT_IN_MODERN_SYNTAX)
+        } else {
+            (ColorInterpolationMethod::srgb(), ColorMixFlags::empty())
+        };
         Ok(Self::from_color_mix(ColorMix {
-            interpolation: ColorInterpolationMethod::srgb(),
+            interpolation,
             items: OwnedSlice::from_slice(&[
                 GenericColorMixItem {
                     color: self.clone(),
@@ -91,9 +99,19 @@ impl Animate for Color {
                     percentage: Percentage(right_weight as f32),
                 },
             ]),
-            // See https://github.com/w3c/csswg-drafts/issues/7324
-            flags: ColorMixFlags::empty(),
+            flags,
         }))
+    }
+}
+
+impl Color {
+    fn is_modern(&self) -> bool {
+        match self {
+            Self::Absolute(color) => !color.is_legacy_syntax(),
+            Self::ColorFunction(_) => true,
+            Self::ColorMix(mix) => mix.flags.contains(ColorMixFlags::RESULT_IN_MODERN_SYNTAX),
+            _ => false,
+        }
     }
 }
 
